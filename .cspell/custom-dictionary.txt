@@ -12,6 +12,7 @@ cplusplus
 DDEBUG
 desugars
 DNDEBUG
+extensionless
 FADV
 fadvise
 headerless
@@ -49,3 +50,5 @@ vsdev
 vsroot
 vswhere
 wakeup
+wblc
+wblp
