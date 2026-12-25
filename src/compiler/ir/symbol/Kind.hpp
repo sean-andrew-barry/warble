@@ -4,19 +4,20 @@
 #include <string_view>
 namespace compiler::ir::symbol {
   enum class Kind : uint8_t {
-    Undefined,
+    Undefined, // Keyword literal, payload is ignored
     Unresolved,
     Auto,
-    Null,
-    Maximum,
-    Minimum,
-    Readonly,
+    Null, // Keyword literal, payload is ignored
+    Maximum, // Keyword literal, payload is ignored
+    Minimum, // Keyword literal, payload is ignored
+    Readonly, // Keyword literal, payload is ignored
     Boolean, // Payload is a `bool`
     Character, // Payload is a `char32_t`
     Integer, // Payload is a `uint64_t` or `std::pair<uint32_t, uint32_t>` depending on flags
     Float, // Payload is a `std::pair<int16_t, uint32_t>` or `std::pair<uint32_t, uint32_t>` depending on flags
     Symbol, // Payload is a `std::pair<uint32_t, uint32_t>` of the dependency module and symbol indexes
     Reference, // Payload is a `std::pair<uint32_t, uint32_t>` of the dependency module and symbol indexes
+    // Alias, // Payload is a `std::pair<uint32_t, uint32_t>` of the dependency module and symbol indexes
     Identifier, // Payload is a `std::pair<uint32_t, uint32_t>` of the data start index and length. TODO: Remove this? It's basically just a String.
     String, // Payload is a `std::pair<uint32_t, uint32_t>` of the data start index and length
     Enum, // Payload is a `std::pair<uint32_t, uint32_t>` of the data start index and length
@@ -27,10 +28,10 @@ namespace compiler::ir::symbol {
     Negation, // Payload is a `uint32_t` of the type being negated
     Array, // Payload is a `std::pair<uint32_t, uint32_t>` of the symbol start index and length
     Tuple,
-    TemplateString,
+    TemplateString, // TODO: Remove?
     Object,
     Range,
-    Phi,
+    Phi, // TODO: Remove?
     Function, // Is the payload a slice of the instructions? But what about the end marker?
     Module, // Payload is a `compiler::program::Module*` during compilation
     Label, // Payload is a `std::pair<uint32_t, uint32_t>` of the instruction index and length
