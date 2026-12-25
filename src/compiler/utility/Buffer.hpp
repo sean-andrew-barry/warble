@@ -8,6 +8,7 @@
 #include <bit>
 #include <algorithm>
 #include <limits>
+
 namespace compiler::utility {
   class Buffer {
   private:
