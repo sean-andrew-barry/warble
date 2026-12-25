@@ -382,7 +382,7 @@ namespace compiler::input {
     ir::Symbol WhenStatement(ir::Symbol parent);
     ir::Symbol DeclarationStatement(ir::Symbol parent);
     ir::Symbol ExpressionStatement(ir::Symbol parent);
-    bool BodyStatement(ir::Symbol parent);
+    ir::Symbol BodyStatement(ir::Symbol parent);
     ir::Symbol Statement(ir::Symbol parent);
     ir::Symbol Scope(ir::Symbol parent);
   };

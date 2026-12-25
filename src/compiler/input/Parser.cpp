@@ -2543,15 +2543,15 @@ namespace compiler::input {
     return value;
   }
 
-  bool Parser::BodyStatement(ir::Symbol parent) {
+  ir::Symbol Parser::BodyStatement(ir::Symbol parent) {
     switch (cursor.Peek()) {
-      case ir::Token::Break: BreakStatement(parent); return true;
-      case ir::Token::Continue: ContinueStatement(parent); return true;
-      case ir::Token::Do: DoStatement(parent); return true;
-      case ir::Token::Panic: PanicStatement(parent); return true;
-      case ir::Token::Return: ReturnStatement(parent); return true;
-      case ir::Token::Yield: YieldStatement(parent); return true;
-      default: return false;
+      case ir::Token::Break: return BreakStatement(parent);
+      case ir::Token::Continue: return ContinueStatement(parent);
+      case ir::Token::Do: return DoStatement(parent);
+      case ir::Token::Panic: return PanicStatement(parent);
+      case ir::Token::Return: return ReturnStatement(parent);
+      case ir::Token::Yield: return YieldStatement(parent);
+      default: return ir::Symbol{};
     }
   }
 
