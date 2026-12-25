@@ -44,10 +44,19 @@ This uniformity makes Warble easier to learn and reason about, reducing the cogn
 
 ### Security and Safety
 
-Warble excels in both security and safety:
+Warble treats package authority as part of the language rather than as an afterthought of an external package manager.
 
-- **Security:** Warble's sandboxed environment ensures that untrusted code cannot access unauthorized resources. Modules can only interact through explicitly allowed imports/exports, and packages have controlled access to system-level functionality.
-- **Safety:** The smart pointer system prevents memory leaks, and the ownership model eliminates dangling references at compile time. Additionally, comprehensive debugging tools trace issues like memory consumption and CPU usage during development.
+- **Explicit permissions:** A package receives standard-library capabilities only through the `with` list in the user's `register` statement. Omitting `with` grants nothing. This makes requests for `filesystem`, `network`, or `memory/unsafe` visible at the point a dependency is introduced.
+- **Delegation control:** A package can use a non-delegable permission but cannot pass it to its own dependencies. Delegating a capability is an explicit additional choice, so authority cannot silently spread through a dependency tree.
+- **Auditable boundaries:** The complete import graph and each capability request are statically known. Tooling can identify every module that imports a sensitive capability, giving audits a concrete starting scope instead of requiring equal scrutiny of unrelated code.
+- **Compartmentalized capabilities:** The standard library can offer narrow permissions such as `filesystem/read` and package-local storage through `filesystem/local`, reducing authority compared with broad filesystem access. `memory/unsafe` is deliberately exceptional: importing it opts out of Warble's normal memory-safety sandbox and demands full review.
+- **Memory safety:** Outside explicit unsafe functionality, the ownership and borrow model prevents dangling references and leaks while preserving predictable performance.
+
+### Secure Distribution
+
+Warble programs are normally distributed as `.wblp` artifacts containing validated module IR and their dependency packages, rather than as prebuilt native executables. When a user opens a `.wblp`, the locally installed compiler validates the artifact, confirms its permission requirements, and produces a hardware-specific `.wblc` native-code file alongside it.
+
+The `.wblc` carries a MAC bound to the hashes of its `.wblp` packages and a secret generated on the user's machine. The compiler rebuilds the code file when that MAC, the package hashes, target hardware, or compiler version no longer matches. This lets users verify that executable code was produced locally from the program they chose, while still benefiting from fast concurrent native-code generation.
 
 ### Advanced Features
 

@@ -262,10 +262,10 @@ Identifiers are case-sensitive: `Count`, `count`, and `COUNT` are distinct ident
 Warble reserves a small set of keywords that have special meanings within the language. These keywords cannot be used as identifiers. Examples include:
 
 ```
-let, mut, const, private, protected, public, do, tick, null, undefined, maximum, minimum, readonly, true, false, return, yield, panic, assert, await, async, pass, fail, try, if, when, else, is, from, has, as, this, that
+let, mut, const, private, protected, public, do, tick, null, undefined, maximum, minimum, readonly, true, false, return, yield, panic, assert, await, async, pass, fail, try, if, when, else, is, from, has, as, default, deferred, delegate, this, that
 ```
 
-A full list of reserved keywords is available in Appendix 18.2.
+A full list of reserved keywords is available in Appendix 18.3.
 
 #### 2.2.3 Literals (overview—full details in §4)
 
@@ -326,7 +326,7 @@ Warble uses **explicit semicolons** to mark the end of most statements, but the 
 | --------------------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Declaration statements** (`let`, `import`, `register`, etc.)                                                        | *initializer/expression* | **yes**                               | Needed to separate consecutive declarations and to disambiguate from an expression that might follow.                     |
 | **Scope-level expression statements** (assignment, function literal, object literal, call, etc.)                      | *expression*             | **yes**                               | The parser cannot know whether another operator or statement will follow; the semicolon closes the expression.            |
-| **Compound control-flow statements whose body ends with `}`**<br>(`if…`, `for…`, `while…`, bare `repeat`, `do { } …`) | `}`                      | *optional* (allowed but not required) | The closing brace is an unambiguous terminator; adding a semicolon is accepted for stylistic consistency.                 |
+| **Compound control-flow statements whose body ends with `}`**<br>(`if…`, `try…`, `for…`, `while…`, bare `repeat`, `do { } …`) | `}`                      | *optional* (allowed but not required) | The closing brace is an unambiguous terminator; adding a semicolon is accepted for stylistic consistency.                 |
 | **`repeat { … } while (condition)` loop**                                                                             | `)`                      | *optional*                            | The closing parenthesis after the condition is the unambiguous terminator; a trailing semicolon is legal but unnecessary. |
 | **Empty statement**                                                                                                   | **`;`**                  | —                                     | A lone semicolon is always legal and is occasionally useful as a no-op placeholder (e.g., after a label).                 |
 
@@ -1162,7 +1162,7 @@ let tupleOfInts = (1, 2, 3);
 let arrayOfInts = [...tupleOfInts]; // Not permitted, even though the types are valid.
 ```
 
-This restriction ensures clarity and prevents confusion by keeping automatic conversions intuitive: from stricter containers to the more flexible tuple. To perform the reverse, you must explicitly convert or destructure the tuple manually.
+This restriction prevents confusion by keeping automatic conversions intuitive: from stricter containers to the more flexible tuple. To perform the reverse, you must explicitly convert or destructure the tuple manually.
 
 ##### Summary of Tuple Features
 
@@ -1670,7 +1670,7 @@ Warble presents all dynamic memory through a small set of compiler-defined **ref
 * **Symbolic:** `$T` (symbolic borrow) — designates a symbol address, not a value address.
 * **Owning:** `unique<T>`, `shared<T>`, `weak<T>`, `future<F>`, and `buffer`.
 
-These primitives define how heap-allocated blocks are created, accessed, and freed in Warble. There is no raw-pointer escape hatch.
+These primitives define how heap-allocated blocks are created, accessed, and freed in safe Warble. Normal TAC has no raw-pointer escape hatch; the permission-gated `"memory/unsafe"` pseudo-module (§10.3.3) is the explicit exception.
 
 Among owning references, `unique<T>`, `shared<T>`, `weak<T>`, and `future<F>` have fixed runtime size and use compile-time-known deallocation sizes, while `buffer` carries a runtime `size_bytes`.
 
@@ -2214,7 +2214,9 @@ It is still possible to exhaust memory in safe Warble code (for example, by grow
 
 #### 4.2.10 Module
 
-In Warble, a **module** represents a single imported source file. For every source file included in a project, exactly one corresponding module object is created—no matter how many times that file is imported. The module acts as the root scope and primary container for all information defined within that source file.
+In Warble, a **module** represents a single imported compilation unit. A module normally originates from a Warble source file, but it may also originate from another supported source representation or be generated as a compiler-defined pseudo-module. For every module-producing import, exactly one corresponding module object is created—no matter how many times its source is imported. The module acts as the root scope and primary container for all information defined within that unit.
+
+Imports of data resources, such as JSON, plain text, and octet streams, instead produce literal values directly (§10.3.1). They do not create module objects.
 
 ##### Module Structure and Data Layout
 
@@ -2238,7 +2240,7 @@ Modules store extensive metadata required by the compiler, debugger, and runtime
 
 ##### Static Allocation and Memory
 
-All module data described above are statically allocated and stored directly within data pages embedded in the compiled executable. This static embedding eliminates dynamic allocation overhead at runtime, ensuring rapid initialization and predictable memory usage.
+For self-contained executable output, all module data described above are statically allocated and embedded directly in the executable's data pages. When running a distributed `.wblp`, the corresponding package data is mapped from the program artifact as read-only pages (§10.2.1). Both representations avoid dynamic allocation for module metadata at runtime.
 
 Additionally, the module object may contain user-defined top-level declarations. To accommodate these declarations, the compiler reserves a dedicated static memory block for each module. Each top-level declaration is assigned a specific slot within this memory block, analogous to how a function call uses a stack frame for its local variables.
 
@@ -2976,7 +2978,7 @@ Such parameters never cause the compiler to manufacture a borrow automatically. 
 This rule applies in both phases of overload resolution. In phase 1 it applies to the whole argument value; in phase 2 it applies to each destructured element/property that is matched against a parameter.
 
 ```warble
-import {string} from "core" in compiler;
+import {string} from "string" in compiler;
 import {borrow} from "traits" in compiler;
 
 let mutate = (mut text: borrow & string) { text += "!"; };
@@ -3980,162 +3982,160 @@ Warble organizes code through a carefully designed system of **packages** and **
 
 ### 10.1 Overview
 
-* A **package** represents the root directory of a Warble project. External packages are explicitly registered via a `register` statement.
-* A **module** corresponds to a single source file (`.wbl`) within a package. Modules are imported explicitly, and their outward visibility is controlled by top-level `private`, `protected`, and `public` declarations.
+* A **package** is a collection of modules. External packages are explicitly registered from a Warble program artifact via a `register` statement.
+* A **module** normally originates from a Warble source file (`.wbl`) within a package. Modules are imported explicitly, and their outward visibility is controlled by top-level `private`, `protected`, and `public` declarations.
 * The **standard library** is represented by the pre-bound keyword `compiler`, which is a symbol of kind `Package` implicitly available in every module without needing to be registered.
 
 Both packages and modules prioritize security through clear permissions and explicit declarations of dependencies.
+
+Warble can build a `.wblp` into a platform-specific, self-contained executable. However, the recommended distribution format is the developer-built `.wblp`, including its dependency packages. End users install the small Warble compiler and open the `.wblp` locally; the compiler validates it and produces native code for the exact system on which it will run.
 
 ### 10.2 Packages
 
 A **package** is explicitly registered through the `register` statement. The structure of a `register` statement is:
 
-```
-register [protected|public] name from "package_url" [with <symbols>];
+```warble
+register [private|protected|public] name from "package_url" [is hash] [with <permissions>];
 ```
 
-The `register` statement creates a local binding of kind `Package` with the given identifier name. This identifier is then used in `import` statements to reference the package. If `public` or `protected` is omitted, the package binding defaults to `private` visibility and remains local to the current module.
+The statement always begins with `register`, optionally followed by a visibility modifier, then a package identifier, `from`, and a URL string literal. It creates a declaration of kind `Package`, which later `import` statements use as their package context. Like other declarations, a registration defaults to `private`; `protected` makes it visible to importers in the same package, and `public` makes it visible to all importers. The optional `is` clause contains an integer literal package-hash assertion. The optional `with` clause contains an enum literal that grants permissions to the registered package.
 
 #### 10.2.1 Registering Packages
 
-Packages are registered at the top level of the project. The registration includes:
+The URL identifies a `.wblp` (**Warble Program**) artifact, not a `.wbl` source file or a source-root directory. It may name a remote resource or a local `file:///` resource.
 
-* A **package name** as a plain identifier, creating a local binding of kind `Package`.
-* A **URL** as a string literal, specifying the root directory location of the package. URLs can be:
-  * Absolute (`file:///...`)
-  * Relative (`../local/path`)
-  * Remote (`https://...`)
-* Optional **permissions** via a `with` clause, explicitly allowing the registered package to import specified modules from the standard library (see §10.2.2).
+`.wblp` is the default extension for a registration URL. When the URL has no explicit extension, the compiler first attempts the URL exactly as written; only if that fails does it try the same URL with `.wblp` appended. For example, `register pkg from "https://github.com/user/package";` checks `https://github.com/user/package` and then `https://github.com/user/package.wblp`. If the URL includes an extension, the compiler checks only that URL. As with MIME-qualified import specifiers (§10.3.1), the first resource found is authoritative: a decoding or validation failure does not cause a fallback to another candidate.
+
+A `.wblp` is a compiled IR artifact containing an arbitrary number of packages. Each package contains an arbitrary number of modules, and a module contains the IR built from its source: tokens, symbols, TAC, and related metadata. A `.wblp` does not contain machine code. The root package of this artifact is the package named by the `register` statement; any other packages in the artifact are its dependencies.
+
+The compiler validates this IR before using it. The IR cannot represent operations that Warble's security model forbids, such as arbitrary memory access. Manually modifying an artifact therefore either produces valid Warble IR subject to the normal model or causes a compile-time error.
+
+The `with` clause is optional. Omitting it is exactly equivalent to writing `with <>`: it creates an empty permission list, so the registered package cannot import any standard-library module.
 
 **Examples**:
 
 ```warble
-import safe from "permissions/safe" in compiler;
 import {vector, string, math} from "permissions/safe" in compiler;
 import fs from "filesystem" in compiler;
 
-register local_package from "../relative/path";
-register absolute_package from "file:///C:/absolute/path" with <vector, string, math>;
-register remote_package from "https://github.com/user/package" with <math>;
-register extended_package from "https://github.com/user/extended_package" with <safe, fs>;
+register local_package from "file:///C:/packages/local";
+register protected remote_package from "https://github.com/user/package" with <vector, math>;
+register pinned_package from "https://example.com/lib/latest.wblp" is 0x1234 with <string>;
 ```
 
-If the same package is registered multiple times, it is shared, not duplicated.
+The compiler reads the root package definition from the artifact and computes its cryptographic package hash when first obtaining the artifact, before it processes the package's module contents. If an `is` clause is present, the computed hash must exactly equal its arbitrary-precision integer literal or compilation fails. The language does not require a particular hash algorithm; an implementation may use BLAKE3.
 
-##### Visible registrations (`register public` / `register protected`)
+The `is` clause lets a project explicitly accept a particular package version. When the resource at a URL changes, the compiler fetches its current artifact normally; a hash mismatch then stops compilation until the user audits the change and accepts it by updating the assertion, changes the URL, or removes the dependency. Warble takes no position on version URL conventions: authors may publish stable URLs such as `latest` as well as URLs for individual releases. A version-specific URL plus a hash is the strongest ordinary pin.
 
-A `register` statement may be followed by `public` or `protected`. This makes the resulting `Package` binding available locally within the current module and also visible outside the module according to the chosen visibility:
+If the same package is registered multiple times, its artifact is shared rather than duplicated. Each registration still contributes its own permission list, and all such lists constrain imports made by that package.
 
-* `register public` exposes the package binding to any importing module.
-* `register protected` exposes the package binding only to importing modules in the same package.
+##### Distribution and Local Code Files
 
-This is useful when a module acts as a central place to declare and expose third-party dependencies, so that importers of that aggregating module gain access to the registered package identifiers without having to register them again themselves.
+Installing the Warble compiler associates `.wblp` files with it. Opening a program file causes the compiler to decode the complete artifact, compute the hash of every contained package and a program hash derived from those package hashes, and look for a matching `.wblc` (**Warble Code**) file alongside it. The code file has the same base name as the program file; for example, opening `application.wblp` uses or produces `application.wblc`.
 
-```warble
-// deps.wbl — centralizes all third-party dependency registrations for the project
-import {string, vector, math} from "permissions/safe" in compiler;
-import fs from "filesystem" in compiler;
-import http from "http" in compiler;
+A `.wblc` contains the native machine code lowered from the module IR, together with compatibility metadata and a message authentication code (MAC). The MAC covers the hash of every package in the corresponding `.wblp` together with a secret key generated locally when the compiler is installed. It proves that the code file was built locally for exactly that program artifact: a third party cannot construct a valid MAC for substituted machine code without the local secret.
 
-register public serializer from "https://github.com/example/serializer" with <string, vector>;
-register public data_store from "https://github.com/example/data_store" with <string, fs>;
-register public web_client from "https://github.com/example/web_client" with <string, http>;
-```
+The compatibility metadata includes the exact target hardware and compiler version. The compiler discards and rebuilds a `.wblc` whose MAC does not verify, whose package hashes differ, whose hardware target differs from the current system, or whose compiler version is no longer current. A valid `.wblc` implies that its corresponding `.wblp` has already been validated, so the compiler may reuse it without revalidating the program IR.
 
-```warble
-// app.wbl — imports deps.wbl and uses the publicly exposed package bindings directly
-import {serializer, data_store, web_client} from "./deps";
+When a usable `.wblc` is absent, the compiler validates the `.wblp` IR and presents a user interface describing the permissions required to run it. Only after the user accepts those permissions does the compiler lower the already-tokenized, parsed, and optimized module IR into native code, writes the `.wblc` and its MAC, and runs the program. This final lowering phase performs target-specific work such as physical register allocation, instruction selection, and encoding; it does not rebuild the source-level IR. The compiler can perform this work concurrently, so even large programs normally rebuild in seconds.
 
-import {serialize} from "encoding" in serializer;
-import {connect} from "client" in web_client;
-```
+After validation and code generation, the runtime maps the adjacent artifacts into memory with their appropriate protections: machine-code pages are read-only and executable, while package data is read-only. Building locally also permits hardware-specific instruction selection and register allocation without runtime feature-dispatch overhead.
 
-Only the package binding itself becomes visible through the aggregating module, not the contents of the package. Any module that receives the visible binding must still issue its own `import` statements to access modules within that package.
+Distributing a prebuilt platform executable remains supported, but it does not provide this local correspondence guarantee. An executable may be substituted or altered before it reaches the user, whereas a `.wblp` is validated locally and its native code is accepted only when the local MAC proves it was derived from that artifact.
 
-#### 10.2.2 Permissions & Security Model
+##### Visible registrations (`register protected` / `register public`)
 
-Warble adopts a security-first approach to package dependencies. Packages must be explicitly granted permission to access standard library modules. These permissions form an **allow list**, specifying precisely what the package can import from the standard library.
+A visible registration avoids an otherwise redundant declaration such as `protected const pkg = pkg;` solely to share a package binding. This is normal declaration visibility, not a special permission rule: making a registration visible does not grant additional standard-library access or bypass the permission checks of §10.2.2.
 
-The `with` clause on a `register` statement specifies which standard library modules the registered package is allowed to access. The clause uses enum literal syntax (`<>`), and its items must be symbols of kind `Module` or `Borrow` pointing to an external module:
+It is common to centralize registrations in a package-local module and expose them as `protected`. Other modules in the same package can import that registry module and use the package bindings without repeating the full URLs, hashes, and permission lists:
 
 ```warble
-import safe from "permissions/safe" in compiler;
-register pkg from "file:///path" with <safe>;
-// pkg can import anything that safe publicly exposes
+// packages.wbl
+import delegate {vector, string, math} from "permissions/safe" in compiler;
+
+register protected serializer from "https://example.com/serializer.wblp" with <vector, string>;
+register protected math_tools from "https://example.com/math-tools.wblp" with <math>;
 ```
 
 ```warble
-import {vector} from "permissions/safe" in compiler;
-register pkg from "file:///path" with <vector>;
-// pkg can only import vector, nothing else from safe
+// app.wbl, in the same package
+import {serializer, math_tools} from "packages";
+
+import {encode} from "encoding" in serializer;
+import {average} from "statistics" in math_tools;
 ```
 
-The permission grant follows a hierarchy:
+`public` registrations are legal and follow the ordinary public-visibility rules. However, exposing package bindings outside their owning package expands the externally reachable dependency surface, so `protected` is the recommended default for registry modules. The language may later prohibit public registrations after further security review.
 
-* **Giving a `Module` symbol** (a whole-module import) grants the registered package access to all bindings visible from that module in the relevant package context.
-* **Giving a `Borrow` symbol** (a specific named visible binding from a module) grants access only to that binding and whatever *it* makes visible—not the entire module it came from.
+#### 10.2.2 Permissions and Delegation
 
-The compiler always resolves symbols to their canonical module identity, regardless of how many times they have been imported or re-exposed. Granting `vector` obtained through the `safe` permission aggregate is identical to granting `vector` obtained any other way—it always resolves to the same canonical module.
+Warble uses permission lists to control standard-library access. Each successful `register` creates one permission list for the registered package. A standard-library module import is permitted only when its canonical module identity appears in **every** permission list associated with the importing package. The root package is the trust root and has unrestricted access to the standard library.
 
-##### Scope of Permissions
-
-The permission system is **only** concerned with what packages are allowed to import from the standard library (`compiler`). It does not govern what one third-party package can access from another third-party package.
-
-The reasoning: the standard library is the only thing that connects Warble code to the outside world (filesystem, network, hardware, etc.). Two third-party packages communicating with each other cannot cause harm without the standard library being involved. Restricting inter-package access would add complexity without addressing any real security concern.
-
-Inter-package access is still implicitly constrained by the propagation rule: a package cannot grant permissions it does not have. If package B wants to register package A, and package A requires `filesystem`, then B must itself have `filesystem` in its own grant—otherwise it cannot grant it to A and the registration is a compile-time error. This handles the inter-package case naturally without needing explicit syntax.
-
-##### Permission Aggregates
-
-The standard library provides permission aggregate modules that publicly expose groups of standard library modules. These are ordinary modules within the standard library:
-
-* `"permissions/safe"`: A standard library module that publicly exposes all standard library modules considered safe (no filesystem, network, or other sensitive capabilities).
-* `"permissions/all"`: A standard library module that publicly exposes the entire standard library.
-
-These aggregate modules are accessed through normal imports:
+The `with` enum supplies the entries of the new list. Entries are canonical standard-library module identities, not paths through a particular aggregate. The compiler resolves a module to that canonical identity before checking permission. Thus, granting `vector` permits both of these imports, while granting `string` is required independently for either spelling that reaches `string`:
 
 ```warble
-import safe from "permissions/safe" in compiler;
-import all from "permissions/all" in compiler;
+import {vector, string} from "permissions/safe" in compiler;
+
+register pkg from "https://example.com/pkg.wblp" with <vector>;
+
+// Within pkg:
+import vector from "vector" in compiler;                     // permitted
+import {vector} from "permissions/safe" in compiler;         // permitted
+import string from "string" in compiler;                     // error
+import {string} from "permissions/safe" in compiler;         // error
 ```
 
-They can then be used in `with` clauses to grant broad permission sets:
+`"permissions/safe"` is a low-risk aggregate that exposes several standard-library modules. It does not bypass canonical permission checks: importing a member through that aggregate requires the same permission as importing the module directly. Sensitive modules, including `filesystem` and `network`, warrant careful review. The highest-risk module is `"memory/unsafe"`; access to it permits raw-pointer operations and opts out of Warble's normal memory-safety sandbox.
+
+##### Delegable permissions
+
+An import may use the `delegate` assertion:
 
 ```warble
-register trusted_pkg from "../trusted" with <all>;
-register sandboxed_pkg from "../sandboxed" with <safe>;
+import delegate fs from "filesystem" in compiler;
 ```
 
-To grant a permission aggregate plus additional specific modules, list them together:
+This does not create a different kind of imported value. It asserts that the named module is present and marked delegable in every permission list associated with the current package. A plain import requires only presence; an `import delegate` additionally requires the delegate flag.
+
+Outside the trust root, only a successfully delegated import may be placed in a `with` enum. Doing so creates a delegable entry in the registered package's new permission list. The trust root may instead pass an ordinary import, creating a non-delegable entry, or pass a delegated import, creating a delegable entry. This prevents authority from growing along dependency edges: a package may use a non-delegable `filesystem` permission, but it cannot grant `filesystem` to a dependency. Conversely, a package granted `filesystem` as delegable may use it and choose to delegate it onward.
 
 ```warble
-import safe from "permissions/safe" in compiler;
-import fs from "filesystem" in compiler;
-register pkg from "file:///path" with <safe, fs>;
+import delegate vector from "vector" in compiler;
+register dependency from "https://example.com/dependency.wblp" with <vector>;
 ```
 
-**Recommended Practice**:
-Package authors clearly document required permissions. Users review and manually insert these into their `register` statements, making permission grants deliberate and transparent.
+Each `with` entry preserves the delegation status of its imported binding. In a non-root package, the compiler checks every entry against the current package's permission lists: a module that is merely usable, but not delegable, cannot be passed onward. This is transitively enforced: a package cannot register a dependency whose required permissions it cannot itself delegate.
+
+This also prevents capability laundering through exports. A package that has non-delegable `filesystem` may export a function such as `read_user_file` to its direct consumers, but a dependency package cannot register a usable path to that capability without itself being granted the necessary delegable permission. Module boundaries are immutable, so importing code cannot inject or retain an otherwise unauthorized capability reference.
+
+##### Auditing and capability scope
+
+Package authors should publish the required `register` statement with their package. Users must review its URL, hash, requested permissions, and delegation before accepting it; identifiers used in `with` must already be imported, so permission grants are explicit in the source. A package restricted to low-risk modules such as `string`, `vector`, and `math` has a materially smaller security surface than one requesting `filesystem`, `network`, or `memory/unsafe`.
+
+Library authors should keep sensitive permissions narrowly scoped, avoid delegating them unless necessary, and avoid exposing capabilities through public APIs. Sensitive code should be isolated into small, readable, well-documented modules so an audit can focus on the operations that require authority rather than on the entire dependency graph.
 
 ### 10.3 Modules
 
-A **module** corresponds to a single Warble source file (`.wbl`) and is accessed via explicit `import` statements plus top-level visibility modifiers.
+A **module** corresponds to a single imported compilation unit, normally a Warble source file (`.wbl`) but potentially another supported source representation or a compiler-defined pseudo-module. Data-resource imports produce literal bindings rather than modules.
 
 #### 10.3.1 Imports
 
 Modules import code explicitly. The syntax for importing is:
 
 ```warble
-import [protected|public] identifier from "specifier" [in package];
-import [protected|public] {a, b as alias} from "specifier" [in package];
+import [delegate] [private|protected|public] identifier from "specifier" [in package] [as "mime_type"];
+import [delegate] [private|protected|public] {a, b as alias} from "specifier" [in package] [as "mime_type"];
 
-import deferred [protected|public] identifier from "specifier" [in package];
-import deferred [protected|public] {a, b as alias} from "specifier" [in package];
+import deferred [delegate] [private|protected|public] identifier from "specifier" [in package] [as "mime_type"];
+import deferred [delegate] [private|protected|public] {a, b as alias} from "specifier" [in package] [as "mime_type"];
 ```
 
 * The **specifier** is a string literal resolved as a relative path from the package root directory.
-* If no file extension is specified, `.wbl` is implicitly assumed.
 * The optional `in` clause takes a package identifier (a binding of kind `Package`). If omitted, imports resolve within the current package context.
+* The optional `as` clause follows the optional `in` clause. Its argument is a string literal naming a MIME type recognized by the compiler. An unrecognized MIME type is a compile-time error, even when it is otherwise a valid MIME type.
+* If `as` is omitted, the MIME type defaults to `"application/vnd.warble.source"`. This is equivalent to writing `as "application/vnd.warble.source"` explicitly.
+* `delegate` is permitted only for standard-library module imports. It asserts that the selected canonical module is delegable in every permission list of the current package (§10.2.2).
+* `deferred` is permitted only for imports that produce modules. It is a compile-time error to use it with a data-resource MIME type, because data-resource imports create no runtime module dependency.
 * If `public` or `protected` is omitted, the imported binding defaults to `private` visibility and remains local to the current module.
 
 **Examples**:
@@ -4144,9 +4144,41 @@ import deferred [protected|public] {a, b as alias} from "specifier" [in package]
 import fs from "filesystem" in compiler;          // Imports from standard library
 import {util, helper as h} from "local_module";   // Local module imports
 import vector from "vector" in compiler;          // Import a specific standard library module
+import config from "config" in pkg as "application/json";
+import image from "my_image.png" as "application/octet-stream";
+import notes from "notes" as "text/plain; charset=utf-8";
 ```
 
-Imports produce **default** bindings rather than `const` bindings. This means the imported binding itself is not directly writable, but it also does not act as a deep immutability wall. Mutable access to imported state is modeled explicitly through mutable borrows (`*` / `:`), and any such cross-module mutation is then checked for thread safety separately (§13.2.4).
+##### Resource MIME Types and Lookup
+
+The MIME type determines how the imported resource is interpreted and, for types with a default extension, how a specifier without an extension is resolved.
+
+The compiler first attempts to load the specifier exactly as written. If no file exists at that path and the selected MIME type has a default extension, it attempts the specifier again with that extension appended. If either path exists, the compiler commits to that file: it does not fall back to another candidate when the selected file cannot be decoded or parsed. If neither candidate exists, the import is a compile-time error.
+
+For example, the default Warble source MIME type has the `.wbl` extension, so `import mod from "mod";` first checks for `mod` and then `mod.wbl`. If an extensionless `mod` exists, it is interpreted as Warble source even when `mod.wbl` also exists.
+
+Warble currently recognizes the following MIME types:
+
+| MIME type | Default extension | Imported result |
+| --- | --- | --- |
+| `application/vnd.warble.source` | `.wbl` | A Warble source module. This is the default MIME type. |
+| `application/json` | `.json` | The Warble literal corresponding to the root JSON value. |
+| `application/octet-stream` | None | An arbitrary-size integer literal containing the raw binary data. |
+| `text/plain` | `.txt` | A string literal decoded as UTF-8. |
+| `text/plain; charset=us-ascii` | `.txt` | A string literal decoded as ASCII. |
+| `text/plain; charset=utf-8` | `.txt` | A string literal decoded as UTF-8. |
+| `text/plain; charset=utf-16` | `.txt` | A string literal decoded as UTF-16. |
+| `text/plain; charset=utf-32` | `.txt` | A string literal decoded as UTF-32. |
+
+`text/plain` intentionally defaults to UTF-8 rather than the historical ASCII interpretation. Text imports always produce a Warble string literal, whose internal representation is UTF-32 regardless of the source charset. Invalid source text for the selected charset is a compile-time error; the compiler never inserts replacement characters.
+
+`application/octet-stream` has no implicit extension, so a filename extension must be present in the specifier when one is needed to locate the resource. For example, `import image from "my_image.png" as "application/octet-stream";` embeds the image file as raw data. A MIME type such as `image/png` is not interchangeable with `application/octet-stream`; it is rejected unless the compiler explicitly supports it.
+
+An `application/json` import produces the literal matching the root JSON value: object, array or tuple, string, numeric, boolean, or `null`. A JSON array becomes a Warble array only when its elements are uniform under Warble's type rules; otherwise it becomes a tuple. For example, `[1, 2, 3]` produces an array, while `[42, 42.0]` produces a tuple because its elements are respectively an integer and a float.
+
+The octet-stream integer representation is provisional and may change in a future version of the language. The `as` clause is intentionally extensible: a MIME type rejected today may be supported by a future compiler. Until then, arbitrary resources can be imported with `application/octet-stream`.
+
+Imports produce **default** bindings rather than `const` bindings. For module imports, this means the imported binding itself is not directly writable, but it also does not act as a deep immutability wall. Mutable access to imported state is modeled explicitly through mutable borrows (`*` / `:`), and any such cross-module mutation is then checked for thread safety separately (§13.2.4). Data-resource imports produce literal bindings and have no cross-module state.
 
 Modules are shared: multiple imports of the same module access the same instance.
 
@@ -4217,7 +4249,7 @@ The visibility meanings are:
 * `protected`: visible to modules in the same package. To modules outside that package, the binding behaves as if it were `private`.
 * `public`: visible to any module that imports the current module.
 
-The same model applies to `import` and `register`: `import public`, `import protected`, `register public`, and `register protected` create a local binding and simultaneously make that binding visible with the chosen reach (see §10.3.1 and §10.2.1).
+The same visibility model applies to ordinary declarations, `import`, and `register`: their `public` and `protected` forms create a local binding and simultaneously make that binding visible with the chosen reach (see §10.3.1 and §10.2.1).
 
 #### 10.3.3 Pseudo-Modules
 
@@ -4236,13 +4268,21 @@ The `"traits"` pseudo-module serves two roles at once:
 
 The access pattern is uniform (normal import syntax), even though the backing implementation is compiler-internal. From the user's perspective, pseudo-modules are indistinguishable from regular modules—they are imported the same way and their visible bindings behave identically.
 
+##### `"memory/unsafe"`
+
+`"memory/unsafe"` is a compiler-defined pseudo-module for low-level memory operations that cannot safely be represented by normal TAC. Warble's ordinary TAC instruction set intentionally has no raw-pointer or arbitrary-memory-access operations: allowing them directly would require the compiler to prove that arbitrary pointer manipulation remained within the sandbox, which is not generally tractable.
+
+The compiler generates the module's interface as IR. Its precise set of exported symbols is currently unspecified. When final code generation encounters a `Call` targeting one of those compiler-defined symbols, it recognizes the call and emits the corresponding low-level machine operation instead of a normal call. This permits deliberate escape hatches, such as foreign-function interfaces, without adding unsafe operations to the general TAC model.
+
+Access is controlled through the normal standard-library import and package-permission rules. However, `"memory/unsafe"` is the most dangerous standard-library module: code that can import it is outside Warble's normal security and memory-safety guarantees, and may use raw addresses to access functions or data without the usual import boundaries. A package requesting this permission requires the highest level of review. When accepting such a package, users should normally pin the reviewed artifact with a `register ... is hash` assertion (§10.2.1).
+
 ### 10.4 Dependency Graph & Build Process
 
 Warble packages and modules form a clear, explicit dependency graph defined by their registration, imports, and permissions:
 
-* The project's own root package is the **trust root** of the entire dependency graph. It is implicitly granted full access to the standard library without needing an explicit `with` clause.
-* All other packages must be explicitly registered and granted permissions via `register` statements with `with` clauses.
-* Each package registers other packages explicitly, clearly defining access and security permissions.
+* The project's own root package is the **trust root** of the entire dependency graph. It has unrestricted standard-library access and may grant imported modules; `import delegate` makes a resulting grant delegable.
+* All other packages must be explicitly registered from `.wblp` artifacts. Each registration contributes a permission list; omitting `with` contributes an empty list.
+* Each package registers dependencies explicitly, with every permission grant constrained by its own permission lists and delegation rights.
 * Modules import other modules explicitly, creating a deterministic and transparent dependency graph.
 
 The dependency graph determines build order and module initialization. Modules execute concurrently (details covered later), ensuring efficient execution without sacrificing safety or predictability.
@@ -4251,19 +4291,29 @@ The dependency graph determines build order and module initialization. Modules e
 
 The entire Warble package and module system is built around transparency, explicit permissions, and proactive security considerations. Unlike traditional package managers (e.g., Node.js), Warble intentionally avoids implicit trust in imported packages:
 
-* Packages must be explicitly granted the standard library modules they are allowed to access. No implicit file-system, network, or sensitive access occurs without explicit consent.
-* Developers can quickly identify packages requiring deeper security reviews (e.g., those granted `filesystem` or `http` modules).
-* Packages granted only safe permissions (via the `"permissions/safe"` aggregate) require minimal scrutiny.
+* Packages must be explicitly granted the standard library modules they are allowed to access. No implicit file-system, network, unsafe-memory, or other sensitive access occurs without explicit consent.
+* Developers can quickly identify packages requiring deeper security review, particularly when they request sensitive modules or delegation rights.
+* Packages restricted to low-risk modules such as `string`, `vector`, and `math` have a much smaller authority surface than packages granted `filesystem`, `network`, or `memory/unsafe`.
+
+##### Audit boundaries
+
+Warble makes the complete import graph and every standard-library capability request statically knowable. Tooling can therefore answer exhaustive questions such as which modules import `filesystem`, `network`, or `memory/unsafe`. Those modules form the initial audit boundary. `memory/unsafe` is an explicit exception to the ordinary sandbox and must be treated as opting out of the language's memory-safety guarantees (§10.3.3).
+
+Delegation controls how far an authority may travel through a dependency graph. A package that receives only non-delegable sensitive permissions may use them itself, but its dependencies cannot receive them through that package. Consequently, a dependency tree can be arbitrarily deep without expanding access to a sensitive module unless each hop has explicitly been granted delegation. The remaining risk for packages confined to low-risk capabilities is principally resource consumption, such as excessive CPU or memory use, rather than unauthorized system access.
+
+The standard library should expose narrowly scoped capabilities where practical. For example, `filesystem/read` can provide read-only access instead of the broader `filesystem` capability, and `filesystem/local` can restrict a full read/write interface to a package-specific directory. Such capabilities remain subject to review, especially when combined with communication capabilities such as `network/post`, but their narrower authority reduces the scope and complexity of an audit.
+
+Capability exposure determines whether an audit must expand beyond the modules that import sensitive features. Packages should encapsulate sensitive operations, avoid leaking capability-bearing interfaces through exports, and avoid delegating sensitive modules unless their dependencies genuinely require them. This gives package authors a practical incentive to keep authority-bearing code small, readable, and well documented: a package with a narrow audit boundary is easier for users to trust and adopt.
 
 **Example Security Consideration**:
 
 ```warble
-import fs from "filesystem" in compiler;
-import http from "http" in compiler;
-register server_pkg from "https://example.com/server" with <fs, http>;
+import delegate fs from "filesystem" in compiler;
+import delegate network from "network" in compiler;
+register server_pkg from "https://example.com/server.wblp" with <fs, network>;
 ```
 
-Granting `filesystem` and `http` explicitly informs you of the package's elevated capabilities. This does not imply malicious intent—such a package might legitimately implement an HTTP server—but it clearly communicates where review and trust matter most.
+Granting `filesystem` and `network` explicitly informs you of the package's elevated capabilities. Their use may be legitimate, but the `delegate` assertions also make clear that the dependency may pass those capabilities further down its own dependency graph.
 
 Warble's approach ensures no hidden surprises, fostering a safer and more responsible ecosystem.
 
@@ -4400,7 +4450,7 @@ Initially, the resume point is the location immediately after this jump, so the 
 
 Each module instance carries a dependency list of pointers to other module instances.
 
-* A module depends on another module exactly when it imports it via a normal `import`.
+* A module depends on another module exactly when a normal `import` resolves to a module. Imports that embed data resources as literals do not create dependency edges.
 * The normal import graph must be acyclic (a DAG) and is known at compile time.
 * Using `import deferred` is an explicit escape hatch that relaxes same-pass ordering and may participate in cycles (§10.3.1, §13.2.4).
 
@@ -4450,7 +4500,7 @@ At the start of a module entry call, the entry point performs a fast eligibility
 
 Otherwise, `cm` is even and `cm < target_cycle`, so the entry point attempts to claim the module (§13.2.5). If the claim succeeds, the module begins executing user code at its resume point.
 
-Instead of attempting to fully establish dependency readiness up front, the compiler inserts read and write barriers directly into module code to prevent data races and to enforce safe ordering close to where data is actually accessed. A minimum of one read barrier is always emitted per import, even when no bindings are read (see below).
+Instead of attempting to fully establish dependency readiness up front, the compiler inserts read and write barriers directly into module code to prevent data races and to enforce safe ordering close to where data is actually accessed. A minimum of one read barrier is always emitted per module import, even when no bindings are read (see below). Data-resource imports have no dependency module and require no barrier.
 
 ##### Read barriers (imports)
 
@@ -4474,7 +4524,7 @@ The second check enforces ordering: while module `M` is running for `target_cycl
 
 ##### Guaranteed barrier per import
 
-The compiler must ensure that every normal `import` produces **at least one read barrier** against the imported module somewhere in the importing module's code, regardless of whether any binding from that module is ever actually read.
+The compiler must ensure that every normal import that resolves to a module produces **at least one read barrier** against the imported module somewhere in the importing module's code, regardless of whether any binding from that module is ever actually read.
 
 If a module imports another module purely for side effects and never reads any of its bindings, the compiler must insert a synthetic read barrier against that dependency. This barrier is logically equivalent to a read of a non-existent binding — it checks the dependency's cycle counter and suspends if the dependency has not yet completed the current scheduling pass, but it does not access any data.
 
@@ -5060,6 +5110,7 @@ Warble emphasizes minimalism; most language functionality is implemented as iden
 * **`if`** — Begins a conditional block.
 * **`when`** — Begins a conditional-matching statement whose subject is tested by subsequent `is`, `has`, or `from` clauses.
 * **`try`** — Begins a type-validity branch (compile-time `true`/`false` conditional).
+* **`default`** — Supplies a fallback value for a statement function.
 * **`else`** — Provides an alternative branch in a conditional statement.
 * **`for`** — Begins a looping construct over an iterable.
 * **`while`** — Begins a loop construct based on a boolean condition.
@@ -5073,10 +5124,10 @@ Warble emphasizes minimalism; most language functionality is implemented as iden
 
 #### Conditional Matching and Constraints
 
-* **`is`** — Indicates a match clause in conditional matching.
+* **`is`** — Indicates a match clause in conditional matching and introduces a package-hash assertion in a `register` statement.
 * **`from`** — Indicates a provenance match clause (and is also used in imports).
 * **`has`** — Indicates a structural constraint match clause.
-* **`as`** — Introduces aliases in object destructuring.
+* **`as`** — Introduces aliases in object destructuring and supplies an import resource MIME type after the optional `in package` clause.
 
 #### Jump Statements
 
@@ -5091,15 +5142,19 @@ Warble emphasizes minimalism; most language functionality is implemented as iden
 
 #### Module and Imports
 
-* **`import`** — Imports symbols from external modules. May be followed by `protected` or `public` to simultaneously import and make the binding visible beyond the current module.
-* **`register`** — Registers a URL as a package, creating a local binding of kind `Package` used as the base for imports. May be followed by `protected` or `public` to simultaneously register and make the package binding visible beyond the current module.
-* **`with`** — Used in conjunction with `register` statements to specify allowed standard library modules for a package.
+* **`import`** — Imports a module or MIME-qualified resource. `delegate` asserts delegable standard-library access; `protected` and `public` make the imported binding visible beyond the current module.
+* **`deferred`** — Marks a module import as deferred, allowing cyclic dependencies with prior-cycle visibility.
+* **`delegate`** — Marks a standard-library import as delegable, asserting that every permission list permits delegation of the imported module.
+* **`register`** — Declares a `Package` binding for the root package of a `.wblp` URL artifact. It accepts normal declaration visibility modifiers and may include an `is` package-hash assertion and a `with` permission list.
+* **`with`** — Used in a `register` statement to create a standard-library permission list for the registered package; entries preserve their imported delegation status.
 * **`in`** — Used in `import` statements to specify the package to import from. Also used in `for` loops.
 
 #### Literals
 
 * **`undefined`** — Keyword literal that evaluates to a compiler-defined marker symbol used to mean "not provided / not set / not present".
 * **`null`** — Keyword literal that evaluates to a compiler-defined marker symbol used as an absence / empty / failing state label.
+* **`maximum`** — Keyword literal that evaluates to the compiler-defined `Maximum` marker symbol.
+* **`minimum`** — Keyword literal that evaluates to the compiler-defined `Minimum` marker symbol.
 * **`readonly`** — Keyword literal that evaluates to a compiler-defined marker symbol used as an immutable-interface policy contract for libraries.
 * **`true`** — Boolean literal for logical truth.
 * **`false`** — Boolean literal for logical falsehood.
