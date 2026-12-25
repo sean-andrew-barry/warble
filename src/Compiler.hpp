@@ -5,10 +5,12 @@
 #include "compiler/program/Package.hpp"
 #include "compiler/program/Module.hpp"
 #include "compiler/utility/DualBuffer.hpp"
+
 #include <filesystem>
 #include <vector>
 #include <string>
 #include <memory>
+
 class Compiler {
 private:
   std::vector<std::string> commands;
