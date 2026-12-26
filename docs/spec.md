@@ -696,7 +696,7 @@ The explicit requirement of the `do` keyword for scopes and semicolons for liter
 
 Literals in Warble represent explicit, directly-written values within the source code. They form the foundational building blocks of expressions and declarations throughout the language, serving as the simplest way to express data clearly and explicitly.
 
-Warble provides a variety of literal types, broadly categorized into primitive and structured literals. Primitive literals, such as boolean, integer, float, character, and string, represent fundamental data values. Structured literals, including arrays, template strings, enums, tuples, objects, functions, and ranges, offer powerful and flexible ways to organize and represent more complex data patterns.
+Warble provides a variety of literal types, broadly categorized into primitive and structured literals. Primitive literals, such as boolean, integer, float, character, and string, represent fundamental data values. Structured literals, including arrays, template strings, enums, tuples, objects, functions, ranges, and sequences, offer powerful and flexible ways to organize and represent more complex data patterns.
 
 Each literal type is carefully designed to be both intuitive and expressive, balancing familiarity from other programming languages with Warble's distinctive features and syntactic clarity. The sections that follow explain each literal type in detail, along with their syntax, semantics, and notable characteristics.
 
@@ -993,15 +993,16 @@ let explicitArray = [1, 2, 3];
 
 This array symbol will have three children, each representing the integer values `1`, `2`, and `3`.
 
-##### Special Syntax: Repeated Array Initialization
+##### Generating Arrays from Sequences
 
-Warble provides a convenient syntax (borrowed from Rust) to initialize arrays with repeated elements, useful for large arrays:
+A finite `Sequence` (§4.1.12) can be spread into an array to initialize its elements programmatically:
 
 ```warble
-let repeatedArray = [0; 100]; // Creates an array of 100 zeros
+let zeros = [...[i => 0; 100]]; // Array of 100 zeros
+let values = [...[i => i * 2; 4]]; // [0, 2, 4, 6]
 ```
 
-This syntax indicates a single value (`0`) repeated to fill an array of length specified by a compile-time constant (`100`). The runtime memory footprint matches an array of 100 elements, but its compile-time structure will only have a single child representing the repeated element, rather than explicitly listing each element. Such arrays are marked internally with the `Repeat` flag.
+The semicolon distinguishes a sequence literal from an array literal. The sequence describes how to produce elements; spreading it into the array invokes its callable for each index and materializes the results. The generated elements must satisfy the ordinary array element-type requirements. A sequence without a defined length cannot be spread into an array.
 
 ##### Spreading Arrays into Other Arrays
 
@@ -1033,10 +1034,10 @@ Such arrays initially have no defined element type but can still be validly used
 ##### Summary of Array Literal Rules:
 
 * **Type Definition**: Determined by the first element. All subsequent elements must match or convert implicitly.
-* **Runtime vs. Compile-time Structure**: The compile-time child slice describes structure but is not a direct one-to-one mapping to runtime data, especially for repeated arrays and spread syntax.
+* **Runtime vs. Compile-time Structure**: The compile-time child slice describes structure but is not a direct one-to-one mapping to runtime data, especially when spreading arrays or finite sequences.
 * **Special Flags**:
-  * `Repeat`: Indicates repeated-initialization syntax `[value; count]`.
-  * `Spread`: Indicates array spreading (`...[otherArray]`).
+  * `Spread`: Indicates spreading (`...other_array` or `...sequence`).
+* **Generated Initialization**: Spread a finite sequence to initialize an array using an index-based callable.
 * **Empty Arrays**: Legal with zero children and initially undefined type.
 
 #### 4.1.7 Enum
@@ -1661,6 +1662,78 @@ This avoids ambiguity when distinguishing between implicit object literals and e
 * Concise arrow syntax available for single-expression functions.
 
 > TODO: Cover parameter packs.
+
+#### 4.1.12 Sequence
+
+A sequence is a literal of kind `Sequence` that describes how to produce values from successive zero-based indices. It is distinct from an `Array`: constructing a sequence does not invoke its callable to produce elements or allocate storage for those elements. The callable is invoked when the sequence is consumed.
+
+##### Syntax
+
+```warble
+let finite = [i => i * 2; 4];
+let empty = [i => i * 2; 0];
+let unbounded = [i => i * 2;];
+```
+
+A sequence has the form `[fn; N]`, where:
+
+* `fn` is a callable that accepts the current index as its argument and produces a value.
+* `N` is a compile-time-known, nonnegative `Integer`, or `undefined` (kind `Undefined`). Omitting the expression following the semicolon is equivalent to specifying `undefined`.
+* The semicolon is mandatory, distinguishing a sequence literal from an array literal.
+* A length of zero describes an empty sequence. An undefined length describes an unbounded sequence, not an empty sequence. A runtime-dependent length or a negative integer length is invalid.
+
+##### Iteration
+
+A finite sequence of length `N` produces values by invoking its callable with indices from zero up to, but not including, `N`. An unbounded sequence has no natural exhaustion point and continues until iteration is explicitly interrupted, for example by a `break` statement.
+
+```warble
+for value in [i => i * 2; 4] do {
+  print(value);
+}
+// Prints 0, 2, 4, 6
+
+for value in [i => i * 2;] do {
+  if value >= 100 break;
+  print(value);
+}
+```
+
+Unlike a general generator, a sequence produces values by invoking an index-based callable and does not inherently require suspension machinery. Unlike a range, it need not produce a numeric interval.
+
+##### Materialization
+
+A finite sequence can be spread into an array:
+
+```warble
+let seq = [i => i * 2; 4];
+let arr = [...seq]; // [0, 2, 4, 6]
+```
+
+Materialization invokes the callable for each index in order and initializes the array with the produced values. The ordinary array element-type requirements apply. The compiler knows the resulting element count from the length of the sequence, without having to execute the callable to discover how many values it produces.
+
+There is no implicit caching of the produced values. Consuming the same sequence again invokes its callable again, so a callable that depends on runtime state or has side effects may produce different values.
+
+```warble
+let random_values = [i => math.random(0..100); 4];
+let a = [...random_values];
+let b = [...random_values]; // Independently generates four values
+```
+
+An unbounded sequence cannot be spread into an array, since it has no finite materialization length. A zero-length sequence can be materialized without invoking its callable.
+
+##### Relationship to Views
+
+A `View` refers to an existing region of memory, whereas a `Sequence` describes how to produce values. A sequence does not inherently have backing element storage, and its generated values are not inherently references into an existing collection. A view may have a runtime-determined length, but a sequence's length is always known at compile time or undefined.
+
+> TODO: Define the use of sequences as collection type descriptions in filters, including the meaning of an unspecified length.
+
+##### Summary of Sequence Literal Features
+
+* Uses `[fn; N]` syntax, or `[fn;]` for an unbounded sequence.
+* Produces values lazily by invoking a callable with successive zero-based indices.
+* Requires a compile-time-known nonnegative length if a length is specified.
+* Supports iteration and explicit materialization of finite sequences through array spreading.
+* Does not itself represent an allocation of the generated elements.
 
 ### 4.2 Compiler-Generated Non-Literal Types
 
@@ -2356,7 +2429,6 @@ One of the symbol columns is a 64 bit bitset of flags. Every flag has a specific
 - Size8, Size16, Size32, Size64, Size128, Size256, Size512: Size-class flags used for layout and lowering.
 - Extended: Marks an extended property in an object literal; lookups can transparently pass through it.
 - Spread: Marks a symbol spread into another using the `...` operator.
-- Repeat: Marks an array as being created via the repeat syntax, such as `[0; 10]`.
 - Import: References a symbol from another module.
 - Private / Protected / Public / Static / Mut / Const / Let: Common visibility and declaration modifiers.
 - Async / Generator / Varied: Function behavior flags.
@@ -2378,7 +2450,7 @@ Core kinds:
 - Raw, Boolean, Character, Integer, Float
 - Borrow, Unique, Shared, Weak, Future, Buffer, View
 - Identifier, String, Enum, Union, Intersection, Conjunction, Disjunction, Negation
-- Array, Tuple, TemplateString, Object, Range
+- Array, Tuple, TemplateString, Object, Range, Sequence
 - Phi, Function, Module, Label
 
 Statement kinds:
@@ -2954,10 +3026,10 @@ When a function is called via the pipeline operator `arg -> func`, the compiler 
 The compiler searches for an overload of `func` that accepts exactly one parameter whose type is compatible with the type of `arg` as a whole.
 
 ```warble
-let process = (values: [i32; 3]) { /* handles the array as one value */ };
+let process = (values) { /* handles the argument as one value */ };
 let process = (a, b, c) { /* handles three separate integers */ };
 
-[1, 2, 3] -> process; // Phase 1 matches the first overload (array of 3 i32)
+[1, 2, 3] -> process; // Phase 1 matches the first overload (the array as a whole)
 ```
 
 If a matching overload is found, the call is resolved and phase 2 is skipped.
@@ -3438,7 +3510,7 @@ Conceptually, evaluation proceeds as follows:
   ```
 
 * **Iterable**:
-  Any expression evaluating to an iterable structure (range, array, string, or user-defined iterable types).
+  Any expression evaluating to an iterable structure (range, sequence, array, string, or user-defined iterable types). A sequence produces its values by invoking its callable with successive indices (§4.1.12).
 
 Stepping (changing an iterable to skip values or reverse iteration) is intentionally not a syntactic feature. If you need a different step behavior, use library helpers that transform an iterable into a new iterable before passing it to `for`.
 
