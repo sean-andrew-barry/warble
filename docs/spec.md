@@ -288,7 +288,8 @@ Literals represent fixed values directly embedded in Warble source code. They fo
   * Enums: `<Red, Green, Blue>`
   * Tuples: `(1, "Warble", true)`
   * Objects: `{ x = 1, y = 2 }`
-  * Template strings: `"Value: {x}"`
+  * Interpolated strings (tuples): `"Value: {x}"`
+  * Multiline strings: `"""..."""`
   * Functions: `[capture](parameter) { statements }` or `parameter => expression`
   * Ranges: `0..10`
 
@@ -368,13 +369,28 @@ Warble supports a small set of **modifier keywords** that may appear before a de
 
 The keyword `let` is **not** a modifier keyword. It is a statement keyword that begins a declaration statement.
 
-Declarations default to `private`. At module scope, this means a binding is visible only within the current module unless the declaration explicitly uses `protected` or `public`:
-
-* `private`: visible only within the current module.
-* `protected`: visible to other modules in the same package, but invisible outside that package.
-* `public`: visible to any module that imports the current module.
-
 Warble classifies declarations into four **declaration modes** depending on context: statement mode, parameter mode, property mode, and capture mode. These modes share a common core syntax but have slightly different rules.
+
+**Visibility**
+
+Warble has four visibility categories: **default visibility**, `private`, `protected`, and `public`. Default visibility is the absence of an explicit visibility modifier, not a keyword or a synonym for an explicitly private declaration.
+
+The meaning of a visibility category depends on whether the declaration is a property of an object or a module-level binding:
+
+| Visibility | Object property | Top-level module binding |
+|---|---|---|
+| Default (unmarked) | Accessible to ordinary lookups within its defining module; behaves as private to lookups from other modules. | Accessible within the module; not exported. |
+| `private` | Accessible from within its defining object, not from unrelated code in the same module or from a transparently composing object. | Accessible within the module; not exported. |
+| `protected` | Accessible from within its defining object and through an internal lookup across transparent composition. Not public to ordinary external object lookups. | Accessible within the package, including other modules in the same package; not exported outside the package. |
+| `public` | Accessible wherever the object and property are otherwise reachable. | Accessible to authorized importers, including those in other packages. |
+
+Object property visibility is described in detail in §4.1.9. Module export visibility is described in §10.3.2.
+
+For a default-visibility property, the relevant module is the module in which that property is defined, not the module that happens to hold an instance of the object. Compilation of a specialization in a different module does not by itself relocate the declaration's visibility boundary.
+
+Only the explicit visibility modifiers set their corresponding visibility flags (`Private`, `Protected`, `Public`). With none of these flags set, the compiler applies the default visibility rules.
+
+Visibility is independent of mutability, initialization, lexical scope, and package permissions. An accessible declaration must still be in scope or reachable through an appropriate lookup, and access to its value must still satisfy initialization and lifetime rules. Local declarations do not become visible outside their lexical scope merely because they use a visibility modifier.
 
 #### 3.1.1 Statement Declaration Mode
 
@@ -600,31 +616,75 @@ The mutability checks are applied by operation kind:
 
 This is why `const` behaves as a deep wall while the default tier behaves as permeable-but-not-writable: you may traverse through it to reach deeper mutable state, but you may not directly overwrite the default binding itself.
 
-#### 3.1.7 Shadowing
+#### 3.1.7 Early Name Binding and Shadowing
 
-Shadowing occurs whenever a new declaration uses the same name as a previous declaration. This is permitted not only across nested scopes but also within the same scope:
+Declarations establish their names as soon as the name is parsed, before processing the declaration's annotation, initializer, or other expressions associated with the declaration. Name visibility and value initialization are separate concerns.
+
+Warble does not hoist declarations. A declaration cannot normally be found by lexical lookup before its name has been introduced. Once introduced, however, the name is already visible within the remainder of its own declaration.
+
+This allows functions to refer to themselves by their ordinary declaration name:
 
 ```warble
-// Shadowing within the same scope:
+let factorial = ((n)) {
+  if (n == 0) {
+    return 1;
+  }
+  return n * factorial(n - 1);
+};
+
+let result = factorial(5);
+```
+
+The function body can resolve `factorial` to the function currently being declared. Creating the function is not the same as executing its body, so the recursive call does not, by itself, require reading an uninitialized runtime value.
+
+Early name binding also permits metadata expressions associated with a declaration to refer to the declaration's symbol before its value is initialized. For example, an expression that obtains the symbol of the declaration using `$` can identify the declaration for documentation without reading the value represented by that symbol.
+
+The compiler must distinguish:
+
+* **An established name**: a lookup target that exists in the symbol table.
+* **An initialized value**: a value whose initialization has been validated and whose runtime use is permitted at the point of access.
+
+The parser can refer to a declaration's name symbol even before the value it denotes is resolved. Validation resolves such references to the appropriate value symbols and rejects circular initialization or other attempts to use a value before it can be initialized. A value that has not yet been resolved is not the same as a declaration explicitly initialized to `undefined`.
+
+##### Shadowing
+
+A new declaration may use a name that was already declared, either in the same scope or in an enclosing scope:
+
+```warble
 let value = 42;
 let value = "hello";
 let value = true;
+print(value); // Refers to the most recent declaration.
 ```
 
-Each subsequent declaration of the same name "shadows" the previous ones. A lookup like `print(value)` refers exclusively to the most recent declaration, effectively making earlier declarations of the same name invisible from that point onward.
-
-Shadowing allows you to create a sequence of updated immutable values clearly and safely, enabling code that behaves similarly to mutation but preserves immutability. This works because, in Warble, the right-hand side of a declaration executes before the name on the left-hand side is introduced, allowing the declaration to refer to the previous binding of the same name:
+Because the new name is established immediately, the following is a circular initialization rather than an increment of the earlier value:
 
 ```warble
-let value = 10;
-let value = value * 10;
-print(value); // Prints "100"
+let i = 1;
+let i = i + 1; // Error: the initializer refers to the new i.
 ```
 
-In this example, the second declaration's right-hand side sees the first declaration's binding (`10`) and uses it to calculate the new binding (`100`). The compiler optimizes memory usage efficiently by reusing the same storage, as it easily identifies that the lifetimes of these shadowed bindings do not overlap.
+Lookup must not treat the still-incomplete declaration as absent and silently continue to the earlier binding. This also means that the second declaration does not become valid merely because a preceding declaration has a compatible type.
 
-**Note on Lifetimes:**
-In Warble, the lifetime of a declaration begins at its first usage and ends immediately after its last usage. Thus, shadowed bindings with non-overlapping lifetimes can efficiently reuse memory. This behavior contributes significantly to Warble's performance and clarity.
+To use the previous value, give the intermediate value or its reference a distinct name:
+
+```warble
+let i = 1;
+let previous = &i;
+let i = previous + 1;
+```
+
+Another option is to give the transformations different names or compose them through the pipeline operator `->`.
+
+Overload resolution remains based on shadowing: when a callable has several compatible definitions, lookup follows the applicable reverse-order overload rules (§6.4). An unresolved initializer is not itself grounds for treating the newly declared name as an incompatible overload and bypassing initialization checks.
+
+##### Shorthand declarations
+
+Shorthand properties and captures intentionally take an existing value as their source, as in `{ value }` or `[value]`. Their generated initializer must refer to that source, rather than to the new declaration. This is part of the shorthand's meaning, not a general rule permitting explicit self-referential initializers. Where source and destination names would otherwise participate in the same lookup, the compiler must identify the shorthand's source independently of the name it creates.
+
+The precise name-resolution details of more complex destructuring declarations and explicit capture initializers are still subject to refinement.
+
+**Note on Lifetimes:** Shadowed bindings with non-overlapping lifetimes can reuse storage when the compiler proves that it is safe to do so. The presence of an earlier name does not imply that its storage remains usable.
 
 ### 3.2 Scopes & Name Lookup
 
@@ -649,7 +709,7 @@ do {
 print(x);       // prints 10
 ```
 
-**Name lookup** in Warble follows a straightforward rule: when you reference an identifier, Warble searches for the most recent declaration of that identifier, starting from the current scope and moving outward through parent scopes. This lookup proceeds in reverse declaration order, meaning the latest matching declaration shadows any previous declarations with the same name.
+**Name lookup** in Warble follows a straightforward rule: when you reference an identifier, Warble searches the declarations visible at that point in the current scope, then moves outward through parent scopes. Within a scope, lookup proceeds in reverse declaration order. The newly introduced name of a declaration is already included while processing its initializer (§3.1.7); later declarations are not hoisted into lexical visibility. Access to the values found by lookup is also subject to initialization and visibility rules.
 
 If lookup finds a matching declaration whose value is explicitly `undefined`, the search stops there. The `undefined` declaration still counts as the winning shadowing declaration; it acts as an explicit "not defined here" barrier and prevents lookup from continuing to earlier declarations of the same name.
 
@@ -661,7 +721,7 @@ let a = 2; // shadows previous declaration of `a`
 print(a);    // prints 2
 ```
 
-The earlier `a` remains in memory and available via reflection but is inaccessible through standard identifier lookup from this point forward.
+The earlier `a` remains a distinct declaration in the symbol table but is inaccessible through ordinary identifier lookup from this point forward. Its runtime storage may be reused once its lifetime ends. Access to metadata about that declaration does not by itself grant access to its runtime value.
 
 ### 3.3 Semicolons vs. Empty Literals
 
@@ -697,7 +757,7 @@ The explicit requirement of the `do` keyword for scopes and semicolons for liter
 
 Literals in Warble represent explicit, directly-written values within the source code. They form the foundational building blocks of expressions and declarations throughout the language, serving as the simplest way to express data clearly and explicitly.
 
-Warble provides a variety of literal types, broadly categorized into primitive and structured literals. Primitive literals, such as boolean, integer, float, character, and string, represent fundamental data values. Structured literals, including arrays, template strings, enums, tuples, objects, functions, ranges, and sequences, offer powerful and flexible ways to organize and represent more complex data patterns.
+Warble provides a variety of literal types, broadly categorized into primitive and structured literals. Primitive literals, such as boolean, integer, float, character, and string, represent fundamental data values. Structured literals, including arrays, enums, tuples, objects, functions, ranges, and sequences, offer powerful and flexible ways to organize and represent more complex data patterns. Interpolated and multiline string syntax can also produce tuples (§4.1.5).
 
 Each literal type is carefully designed to be both intuitive and expressive, balancing familiarity from other programming languages with Warble's distinctive features and syntactic clarity. The sections that follow explain each literal type in detail, along with their syntax, semantics, and notable characteristics.
 
@@ -860,108 +920,152 @@ let scientificFloat = 1.23e4;
 
 #### 4.1.5 String
 
-String literals in Warble represent textual data. Despite their conceptual similarity to arrays of characters, they are classified as primitive literals: they store their content as a slice into a per-module data buffer rather than as child symbols, and they cannot be destructured.
+String literal syntax represents textual data and can embed expressions directly. Plain strings are primitive literals of kind `String`: they store their content as a slice into a per-module data buffer rather than as child symbols, and they cannot be destructured. Quoted syntax that includes interpolation or structural line breaks produces a `Tuple` instead.
 
 ##### Syntax and Representation
 
-String literals use double quotes (`"`) to denote the start and end of the string:
+Single-line string literals use double quotes (`"`) as their delimiters:
 
 ```warble
 let greeting = "Hello, Warble!";
+let message = "Line 1\nLine 2";
 ```
 
-String literals may contain line breaks.
+An ordinary double-quoted string cannot contain an actual source line break in its literal text. Escaped line breaks (such as `\n`) are permitted and are ordinary characters in the resulting `String`.
 
-To use `{` or `}` as literal characters inside any string, you must escape them: `\{` and `\}`.
-
-If a quoted string contains one or more unescaped template expressions of the form `{ expression }`, it is treated as a **template string**. Template strings are still written with double quotes, but they are structured values rather than plain text.
-
-Internally, the compiler stores string data (including identifiers) in a large, per-module data buffer. String data is stored as UTF-32 code points (32-bit values) inside this shared buffer.
-
-Plain string literal symbols (kind `String`) store their text by encoding a data slice in their payload:
-
-* **Payload**: A `std::pair<uint32_t, uint32_t>` of (data start index, length).
-
-##### Template Strings
-
-Template strings in Warble are specialized structured containers designed to mix literal text chunks with embedded expressions. They are not flattened into a single string; they behave more like a tuple whose elements alternate between string chunks and arbitrary expression values.
+Triple double quotes (`"""`) delimit multiline string literals:
 
 ```warble
-let greeting = "Hello, {name}! You have {unreadCount} unread messages.";
+let message = """
+  Hello
+  world
+""";
 ```
 
-Within the curly braces, you can embed expressions of any type. The sections outside the braces become string chunks, while the embedded expressions retain their original types without automatic stringification.
+Both forms support interpolation and the same escape sequences. Use `\{` and `\}` to include literal curly braces rather than start or end an interpolated expression. Triple quotes are not a raw-string mode.
 
-###### Internal Representation and Type Distinction
+Plain strings, including the individual text fragments produced by interpolated and multiline literals, are stored as UTF-32 code points in the per-module data side table. Each `String` symbol uses its 64-bit payload as a pair of 32-bit unsigned integers:
 
-Internally, a template string is structured similarly to a tuple literal—an indexed sequence of values. The string portions between template expressions become regular string chunks, while each embedded value is preserved exactly as-is, maintaining its original type.
+* Start index in the data side table.
+* Length, measured in 32-bit code points.
 
-A template string literal is kind `TemplateString` and, like other structured literals, typically encodes a child slice in its payload (start index and length in the preorder symbol table).
+An empty literal such as `""` is a valid `String` of length zero.
+
+##### Interpolation
+
+Both quotation forms can contain arbitrary expressions delimited by unescaped curly braces (`{ expression }`). Interpolation is syntactic sugar for a tuple literal. It does not construct a distinct type of template string, and it does not automatically stringify the embedded expressions.
 
 ```warble
-let count = 42;
-let template = "You have {count} messages.";
-// Internally: tuple ("You have ", 42, " messages.")
+let str = "Hello {true}, {42}";
+let tup = ("Hello ", true, ", ", 42);
 ```
 
-###### Stringification Responsibility
+Both declarations produce tuples of the same constituent values. The text between interpolation boundaries becomes regular `String` elements, and each interpolated expression contributes its own resulting value as one tuple element. The value's type is retained; interpolation neither converts it to text nor spreads its contents.
 
-Template string literals do **not** automatically stringify their embedded values. They simply store the original values directly. The responsibility for converting these values into a meaningful textual representation lies solely with whatever function or context consumes the template string.
+Empty text fragments do not produce `String` elements. For example:
 
-For example, if you pass a template string to a printing function, that function must explicitly handle stringifying non-string values:
+```warble
+let a = "{1}{2}";        // (1, 2)
+let b = "{42}";          // (42), a single-element Tuple
+let c = "Hello {42}";   // ("Hello ", 42)
+let d = "{42} world";  // (42, " world")
+```
+
+Even if the entire literal consists of one embedded expression, its result is still a tuple. A literal with no interpolation and no structural line break remains a plain `String`.
+
+##### Multiline Strings and Indentation
+
+Triple-quoted syntax also produces a tuple when there is an actual line break in the literal text. The compiler preserves the decoded text, including source line breaks and indentation, but separates line breaks and subsequent whitespace from ordinary text using regular `String` elements.
+
+The segmentation rule applies to the literal text outside interpolation expressions:
+
+1. Accumulate ordinary literal text until encountering a source line break, interpolation boundary, or closing delimiter.
+2. On encountering a source line break, finish the current text fragment if nonempty and begin a new `String` fragment containing that line break.
+3. Consume the maximal run of subsequent whitespace into this new fragment, including spaces, tabs, and any additional consecutive line breaks. End the fragment before the next non-whitespace character, an interpolation boundary, or the closing delimiter.
+4. Continue collecting ordinary text or embedded expressions, applying the same rules until the literal ends.
+
+The tokenizer's usual definitions of line breaks and whitespace are used. A run of blank lines and their indentation can therefore be represented by a single whitespace fragment. Escaped characters such as `\n` are decoded as part of the ordinary literal text; they do not themselves trigger a source-line-break split.
+
+For example:
+
+```warble
+let str = """
+  Hello
+  world
+""";
+```
+
+This produces a `Tuple` equivalent in content to:
+
+```warble
+("\n  ", "Hello", "\n  ", "world", "\n")
+```
+
+The opening and closing delimiters do not contribute characters, but the actual intervening line breaks and whitespace do. In particular, the leading newline, trailing newline, and indentation are not implicitly stripped, dedented, or normalized.
+
+There are no separate `NewLine`, `Space`, or `Tab` symbol kinds involved in this representation. The whitespace-only fragments have the same `String` representation as other text fragments.
+
+A triple-quoted literal with no embedded expression and no actual line break remains a single `String`; the triple delimiters permit line breaks but do not inherently require a tuple.
+
+##### Consumption and Literal Provenance
+
+The resulting tuple is an ordinary `Tuple` and follows the ordinary rules for tuples, including destructuring and spreading. A consumer can process the sequence as written by rendering the constituent values in order. A consumer concerned with formatting can additionally recognize whitespace fragments and choose how to handle indentation or blank lines.
+
+Stringification is the responsibility of the consuming function or context rather than the literal syntax itself:
 
 ```warble
 print("The answer is {42}");
-// The print function itself decides how to convert 42 into "42"
+// The print function decides how to render the Integer 42.
 ```
 
-###### Interaction with Tuples
+A tuple originating from quoted syntax carries provenance information identifying its interpolated or multiline origin. This can be encoded in flags distinguishing such literals from ordinary tuple literals. These flags allow the compiler to expose the distinction to consumers through attributes without requiring a separate literal kind. The specific flag and attribute names are not yet settled.
 
-Because template strings structurally resemble tuples, you can freely spread a template string into a tuple literal:
-
-```warble
-let tpl = "Value: {10}";
-let tplAsTuple = (...tpl);
-// tplAsTuple becomes ("Value: ", 10)
-```
+Whitespace fragments are ordinary strings. Their contents can be inspected, but an arbitrary string-valued interpolated expression or escaped whitespace may resemble a whitespace fragment; the element's kind alone does not distinguish its origin.
 
 ##### Escape Sequences
 
-String literals support the same set of escape sequences as character literals:
+Both string forms support the same set of escape sequences as character literals:
 
-* Basic single character escape: `"\X"` (e.g., `"\n"`)
+* Basic single-character escape: `"\X"` (e.g., `"\n"`, `"\""`, `"\{"`, `"\}"`)
 * Hexadecimal escape: `"\xHH"` (exactly 2 hex digits)
 * Unicode code point escape: `"\uHHHH"` (exactly 4 hex digits)
 * Unicode code point extended escape: `"\u{HHHHHH}"` (1 to 6 hex digits)
+
+Escape sequences are recognized before treating their constituent characters as interpolation delimiters.
 
 Example:
 
 ```warble
 let message = "Line 1\nLine 2\tTabbed";
 let unicodeExample = "I \u2764 Warble!";
+let braces = "\{\}";
 ```
 
-##### Interaction with Arrays
+##### Interaction with Arrays and Tuples
 
-Because strings are effectively specialized arrays of characters, they can be directly converted into arrays of characters through the spread syntax (`...`). This conversion is allowed explicitly due to the close relationship between strings and arrays:
+Because a plain string is effectively a specialized sequence of characters, it can be converted into an array of characters through the spread syntax (`...`):
 
 ```warble
 let charArray = [..."Warble"];
-// charArray is now an array of UTF-32 characters: ['W', 'a', 'r', 'b', 'l', 'e']
+// charArray is an array of characters: ['W', 'a', 'r', 'b', 'l', 'e']
 ```
 
-Note that this behavior is a special allowance. Generally, spreading one type of structured literal into another incompatible type (like spreading an object into an array) is not permitted. However, due to their internal relationship, strings naturally and conveniently support this conversion to arrays.
+The ordinary element-type requirements of arrays still apply. Plain strings can also be spread into tuples. A quoted literal that produced a tuple follows tuple spread rules instead, since its elements may be text fragments and values of different types:
 
-##### Summary of String Literal Features:
+```warble
+let tpl = "Value: {10}";
+let tplAsTuple = (...tpl); // ("Value: ", 10)
+```
 
-* Defined using double quotes (`"`).
-* May contain line breaks.
-* `{` and `}` must be escaped (`\{`, `\}`) unless used for a template expression.
-* Stored internally as UTF-32 characters in a per-module data buffer.
-* Plain strings (kind `String`) encode a `(data_start, length)` slice in their payload.
-* Support standard escape sequences consistent with character literals.
-* Convertible to arrays of characters using spread syntax (`[...]`).
-* If it contains one or more unescaped `{ expression }` portions, it is a template string (kind `TemplateString`): a structured sequence of string chunks and embedded values.
+##### Summary of String Literal Features
+
+* Double quotes delimit single-line strings; triple double quotes permit actual source line breaks.
+* Both forms support ordinary escapes and unescaped `{ expression }` interpolation.
+* Plain `String` values store UTF-32 code points in a per-module data side table.
+* Interpolation or actual line breaks produce ordinary tuples containing `String` fragments and any embedded expression values.
+* Empty text fragments are omitted; multiline whitespace is preserved and segmented into regular strings.
+* Consumers decide how to render values or normalize indentation.
+* Tuple provenance can be represented in flags, without creating a distinct literal kind.
 
 #### 4.1.6 Array
 
@@ -1192,15 +1296,15 @@ Declarations inside object literals are parsed in one of two declaration modes:
 
 * **Object mode** (default)
   * Begins with an identifier, enum literal, or string literal and does **not** use the `let` keyword.
-  * Allows shorthand declarations (`foo` ⇢ `foo = foo`).
-  * Allows a number of prefixes to augment shorthand declarations, such as `{ @value }` being `{ value = @value }`.
+  * Allows shorthand declarations (`foo` creates a property initialized from the existing source named `foo`; see §3.1.7).
+  * Allows a number of prefixes to augment shorthand declarations, such as `{ @value }`, which creates a property named `value` with `@` applied to the existing source value.
   * **Forbids destructuring**—tokens such as `<a, b>` are taken as a single literal name.
 
 * **Normal mode**
   * Begins with the keyword `let`.
   * Behaves exactly like a scope-level declaration: identifier keys only, destructuring allowed, no shorthand (omitting the RHS defaults to `undefined`).
 
-In either mode visibility and mutability are controlled via modifier keywords such as `private`, `protected`, `public`, `mut`, and `const`.
+In either mode visibility and mutability are independent. An unmarked property has default visibility within its defining module; `private`, `protected`, and `public` explicitly select other visibility categories (§3.1). Mutability is controlled separately.
 
 For example:
 
@@ -1258,7 +1362,82 @@ let mathOps = {
 };
 ```
 
-During lookup, Warble initially hits the most recent definition (the last listed). If the immediate match is explicitly `undefined`, lookup terminates immediately. Otherwise, if the immediate match is not compatible (such as due to differing function parameters), the compiler continues searching backward for a suitable overload.
+During lookup, Warble searches from the most recent definition (the last listed), subject to the visibility rules and lexical/initialization restrictions below. If the selected declaration is explicitly `undefined`, lookup terminates immediately. Otherwise, if the match is not compatible (such as due to differing function parameters), the compiler continues searching backward for a suitable overload.
+
+##### Property Visibility and Internal Lookup
+
+Objects support all four visibility categories defined in §3.1. The distinction between default and explicit private visibility is important because multiple functions or objects within the same module may cooperate without exposing their implementation details to other modules.
+
+An unmarked object property behaves like a public property to ordinary lookups originating in its defining module. Outside that module it behaves like a private property. Explicit `private` is stricter: it restricts access to the defining object's internal context, even from other code in the same module.
+
+```warble
+// Within the module that defines Dog:
+public Dog = () => {
+  name = "Fido",             // default visibility: module-wide access
+  private secret = 42,      // private to this object
+  protected species = "dog",
+  public label = "Dog",
+  public describe = (()) {
+    let internal = this.secret; // valid inside Dog
+    return (this.name, this.species, this.label);
+  },
+};
+
+let dog = Dog();
+print(dog.name);       // valid: same module
+print(dog.label);      // valid: public
+// dog.secret;         // error: outside Dog's internal context
+// dog.species;        // error: not an internal lookup
+```
+
+An importer of this module cannot access `dog.name` merely because the exported `Dog` function returned an instance; the property is still defined in Dog's module. The importer may access `dog.label` and call `dog.describe()` because those properties are explicitly public. The body of `describe` retains its own internal context.
+
+Normal name visibility and initialization order still apply. In particular, `this` does not allow the initializer of an object property to read a later, uninitialized property. Capturing `this` in a function preserves the object's internal lookup context for that function, subject to the usual lifetime rules.
+
+###### Visibility Through Transparent Composition
+
+Object spreading (`...`) enables transparent property lookup. An internal lookup originating from the object via `this` has access to all of that object's own properties, regardless of their visibility. When the lookup follows a transparent spread into a different object, it loses access to that nested object's private properties but retains access to protected properties.
+
+A transparent internal lookup remains protected across arbitrarily many transparent objects. It does not lose another level of access each time it descends. Thus, in an Animal–Mammal–Dog composition chain, an internal lookup from Dog can reach protected properties of both Mammal and Animal, but not their private properties.
+
+The default visibility of each property is still evaluated relative to its defining module. When the caller's lookup originates within that module, default properties behave like public properties. When it originates outside that module, default properties behave like private properties and are not exposed through a transparent descent. Protected object properties are therefore an explicit way to provide access to external composers.
+
+Ordinary external object lookups do not gain protected access by crossing a transparent property. They can reach public properties and, where the defining module is the same, default-visibility properties. The visibility of the spread property itself and the visibility of the selected nested property must both be respected.
+
+For example:
+
+```warble
+// animal.wbl
+public Animal = () => {
+  private secret = 42,
+  state = 0,                   // default visibility in animal.wbl
+  protected species = "animal",
+  public name = "Animal",
+};
+```
+
+```warble
+// dog.wbl
+import {Animal} from "animal";
+
+public Dog = () => {
+  public base = ...Animal(),
+  public describe = (()) {
+    // this.species is valid: a transparent internal lookup.
+    // this.state and this.secret are inaccessible.
+    return this.species;
+  },
+};
+
+let dog = Dog();
+print(dog.name);        // public property reached transparently
+// dog.species;         // error: ordinary lookup is not protected
+// dog.state;           // error: default visibility belongs to animal.wbl
+```
+
+Unlike protected visibility at module scope, protected visibility of an object property does not itself grant access to arbitrary code in the same package. It grants access through the internal/transparent lookup relationship.
+
+The precise internal-access implications of `that` and other potential topic paths remain to be specified. Visibility controls access to values, not secrecy of their metadata; obtaining the symbol of a declaration does not itself grant a value-access capability.
 
 ##### Topic Binding (`this` / `that`)
 
@@ -1312,7 +1491,7 @@ let movingObject = {
 };
 ```
 
-Internally, this spreading does not deeply clone each property. Instead, it adds a single symbol of kind `Object`, flagged with `Spread`, to the target's child slice. During property lookups, the compiler transparently recognizes these spread symbols, recursively searching their contained properties as needed.
+Internally, this spreading does not deeply clone each property. Instead, it adds a single symbol of kind `Object`, flagged with `Spread`, to the target's child slice. During property lookups, the compiler transparently recognizes these spread symbols, recursively searching their contained properties as needed under the property visibility and internal-lookup rules above.
 
 Spreading can include visibility modifiers as well:
 
@@ -1325,7 +1504,7 @@ let obj = {
 
 Note: Only object literals can be spread into object literals; other containers (arrays, enums, tuples) cannot, due to their lack of named properties.
 
-Spreading is actually just shorthand for `{ obj = ...obj }`, just like how `{ @value }` is shorthand for `{ value = @value }`.
+When a simple identifier is used in a spread shorthand, such as `{ ...obj }`, it supplies the name of the property as well as the existing source value. The result is a named transparent property, corresponding to `{ obj = ...obj }` with the source resolved as described in §3.1.7. The same shorthand naming principle applies to `{ @value }`.
 
 ##### Enum-like Properties via Range Destructuring
 
@@ -1372,7 +1551,7 @@ let Indices = {
 
 * Defined using curly braces `{ }`.
 * Consist of named declarations with two different syntax modes, depending on if the `let` keyword is used or not. Properties are immutable by default; use `mut` for mutability.
-* Support modifier keywords (`public`, `private`, `protected`, `mut`, `const`).
+* Support four visibility categories (default, `public`, `private`, and `protected`) and independent mutability modifiers.
 * Allow shadowing and overloads via backward lookup.
 * Allow property names defined as strings or enums.
 * Enable composition via object spreading (`...`).
@@ -2414,7 +2593,7 @@ Warble's object-oriented system is fully symbol-based:
 
 * Constructor functions define object structures.
 * Spread (`...`) syntax supports composition by marking child symbols with the `Spread` flag.
-* Visibility modifiers (`Private`, `Protected`, `Public`) enforce encapsulation at compile-time.
+* The four visibility categories enforce encapsulation at compile-time. Explicit modifiers set the `Private`, `Protected`, or `Public` flag; the absence of these flags selects default visibility.
 * Overriding methods rely on symbol shadowing. To call an overridden implementation, reference the parent symbol directly.
 
 ##### Performance and Memory Considerations
@@ -2435,7 +2614,8 @@ One of the symbol columns is a 64 bit bitset of flags. Every flag has a specific
 - Extended: Marks an extended property in an object literal; lookups can transparently pass through it.
 - Spread: Marks a symbol spread into another using the `...` operator.
 - Import: References a symbol from another module.
-- Private / Protected / Public / Static / Mut / Const / Let: Common visibility and declaration modifiers.
+- Private / Protected / Public: Explicit visibility flags. When none are set, the declaration has default visibility (§3.1).
+- Static / Mut / Const / Let: Other declaration modifiers.
 - Async / Generator / Varied: Function behavior flags.
 - Returned / Captured / Parameter / ParameterPack: Function-structure flags.
 - Impure / Used / Inline / Immediate / Internal / Accumulator: Miscellaneous analysis and lowering flags.
@@ -2444,6 +2624,7 @@ One of the symbol columns is a 64 bit bitset of flags. Every flag has a specific
 - Symbolic: Symbol only has a symbol address, no value address. Its offset column is unused. Using it as a runtime value (any operation that requires a value address) is a compile-time error. See §4.2.1 for how borrows use this flag, and §4.2.3 for compile-time-only conjunction/disjunction/negation expressions.
 - Halts: Indicates a function is proven to halt.
 - Topic: Indicates that this symbol is a topic and is accessible via `this` or `that`.
+- String-literal provenance flags (names unsettled): Can identify a Tuple produced by interpolation or multiline string syntax (§4.1.5).
 
 ###### Kinds
 
@@ -2455,7 +2636,7 @@ Core kinds:
 - Raw, Boolean, Character, Integer, Float
 - Borrow, Unique, Shared, Weak, Future, Buffer, View
 - Identifier, String, Enum, Union, Intersection, Conjunction, Disjunction, Negation
-- Array, Tuple, TemplateString, Object, Range, Sequence
+- Array, Tuple, Object, Range, Sequence
 - Phi, Function, Module, Label
 
 Statement kinds:
@@ -2484,7 +2665,7 @@ Common payload encodings (in terms of C++ types):
 - Conjunction / Disjunction: `std::pair<uint32_t, uint32_t>` of (lhs symbol index, rhs symbol index).
 - Negation: a single `uint32_t` operand symbol index; remaining payload bits unused.
 - Label: `std::pair<uint32_t, uint32_t>` of (instruction start index, length).
-- Array / Tuple / Object / TemplateString / Function: `std::pair<uint32_t, uint32_t>` of (symbol slice start index, length).
+- Array / Tuple / Object / Function: `std::pair<uint32_t, uint32_t>` of (symbol slice start index, length).
 - Range: `std::pair<uint32_t, uint32_t>` of (start symbol index, end symbol index).
 - Module: a `compiler::program::Module*` during compilation.
 
@@ -4015,7 +4196,7 @@ A **package** is explicitly registered through the `register` statement. The str
 register [private|protected|public] name from "package_url" [is hash] [with <permissions>];
 ```
 
-The statement always begins with `register`, optionally followed by a visibility modifier, then a package identifier, `from`, and a URL string literal. It creates a declaration of kind `Package`, which later `import` statements use as their package context. Like other declarations, a registration defaults to `private`; `protected` makes it visible to importers in the same package, and `public` makes it visible to all importers. The optional `is` clause contains an integer literal package-hash assertion. The optional `with` clause contains an enum literal that grants permissions to the registered package.
+The statement always begins with `register`, optionally followed by a visibility modifier, then a package identifier, `from`, and a URL string literal. It creates a declaration of kind `Package`, which later `import` statements use as their package context. Like other declarations, a registration has default visibility when no visibility modifier is specified. At module scope, default and explicit `private` both keep the registration local to the module; `protected` makes it visible to importers in the same package, and `public` makes it visible to authorized importers in other packages as well. The optional `is` clause contains an integer literal package-hash assertion. The optional `with` clause contains an enum literal that grants permissions to the registered package.
 
 #### 10.2.1 Registering Packages
 
@@ -4062,7 +4243,7 @@ Distributing a prebuilt platform executable remains supported, but it does not p
 
 ##### Visible registrations (`register protected` / `register public`)
 
-A visible registration avoids an otherwise redundant declaration such as `protected const pkg = pkg;` solely to share a package binding. This is normal declaration visibility, not a special permission rule: making a registration visible does not grant additional standard-library access or bypass the permission checks of §10.2.2.
+A visible registration avoids needing a separate, differently named exported declaration that forwards a package binding solely to share it. This is normal declaration visibility, not a special permission rule: making a registration visible does not grant additional standard-library access or bypass the permission checks of §10.2.2.
 
 It is common to centralize registrations in a package-local module and expose them as `protected`. Other modules in the same package can import that registry module and use the package bindings without repeating the full URLs, hashes, and permission lists:
 
@@ -4149,7 +4330,7 @@ import [delegate] [private|protected|public] {a, b as alias} from "specifier" [i
 * The optional `as` clause follows the optional `in` clause. Its argument is a string literal naming a MIME type recognized by the compiler. An unrecognized MIME type is a compile-time error, even when it is otherwise a valid MIME type.
 * If `as` is omitted, the MIME type defaults to `"application/vnd.warble.source"`. This is equivalent to writing `as "application/vnd.warble.source"` explicitly.
 * `delegate` is permitted only for standard-library module imports. It asserts that the selected canonical module is delegable in every permission list of the current package (§10.2.2).
-* If `public` or `protected` is omitted, the imported binding defaults to `private` visibility and remains local to the current module.
+* If no visibility modifier is specified, the imported binding has default visibility. At module scope, both default and explicit `private` keep the binding local to the current module.
 
 **Examples**:
 
@@ -4238,20 +4419,29 @@ Circular module dependencies are an intended feature for cyclic dataflow and fee
 
 #### 10.3.2 Module Visibility
 
-Top-level declarations in a module default to `private` visibility. To make a binding visible outside the current module, use `protected` or `public` on the declaration itself:
+Module-level declarations follow the four-category visibility model (§3.1). An unmarked declaration has **default visibility**. At the module boundary, default and explicit private visibility have the same effect: neither exports the binding.
 
 ```warble
-public fn = (()){};
-protected mut packageCounter = 42;
+let local = 1;              // default visibility: module-local
+private secret = 2;         // explicitly private: module-local
+protected package_value = 3; // accessible to other modules in the package
+public fn = (()){};         // visible to authorized importers
 ```
 
-The visibility meanings are:
+| Visibility | Within the module | Other modules in the same package | Other packages |
+|---|---|---|---|
+| Default (unmarked) | Yes | No | No |
+| `private` | Yes | No | No |
+| `protected` | Yes | Yes | No |
+| `public` | Yes | Yes | Yes |
 
-* `private`: visible only within the current module. This is the default.
-* `protected`: visible to modules in the same package. To modules outside that package, the binding behaves as if it were `private`.
-* `public`: visible to any module that imports the current module.
+These are visibility rules, not permission grants. An importer must still be permitted to import the module and access any capabilities involved. Names also remain subject to ordinary lexical visibility and initialization rules.
 
-The same visibility model applies to ordinary declarations, `import`, and `register`: their `public` and `protected` forms create a local binding and simultaneously make that binding visible with the chosen reach (see §10.3.1 and §10.2.1).
+A top-level `protected` declaration uses package-level visibility. This differs from the composition-related meaning of protected object properties (§4.1.9).
+
+The same module visibility rules apply to ordinary declarations and package or module bindings created by `import` and `register`. Their `protected` and `public` forms create a local binding and simultaneously expose it onward with the chosen reach (see §10.3.1 and §10.2.1).
+
+A publicly exported object or constructor does not make its individual properties public. For instance, the unmarked properties of an object constructed by an exported function are normally accessible to other code within the function's defining module, but are not part of the object's public interface. This allows a module to implement cooperating constructors, methods, and other helpers without exposing internal details to dependent modules.
 
 #### 10.3.3 Pseudo-Modules
 
@@ -4896,7 +5086,7 @@ Object literals may not have a trait by default, but they can implement traits b
 
 - `any`: Implemented by every symbol kind. This is the universal trait that all symbols satisfy by definition.
 
-- `literal`: Implemented for every literal kind. The full list is `Undefined`, `Null`, `Readonly`, `Boolean`, `Integer`, `Float`, `Character`, `String`, `TemplateString`, `Array`, `Tuple`, `Object`, `Enum`, and `Function`.
+- `literal`: Implemented for every literal kind. The full list is `Undefined`, `Null`, `Readonly`, `Boolean`, `Integer`, `Float`, `Character`, `String`, `Array`, `Tuple`, `Object`, `Enum`, and `Function`.
 
 - `keyword`: All literals that come from keywords. The full list is `Undefined`, `Null`, `Readonly`, and `Boolean`.
 
@@ -4961,9 +5151,11 @@ Warble emphasizes minimalism; most language functionality is implemented as iden
 
 * **`mut`** — Declares a binding as mutable.
 * **`const`** — Declares a binding as constant.
-* **`private`** — Declares a binding or property as private. At module scope, private bindings are visible only within the current module.
-* **`protected`** — Declares a binding or property as protected. At module scope, protected bindings are visible only to modules in the same package.
-* **`public`** — Declares a binding or property as public. At module scope, public bindings are visible to any importing module.
+* **`private`** — Declares a binding or property as explicitly private. At module scope it is not exported; within an object it is accessible only in the defining object's internal context.
+* **`protected`** — Declares a binding or property as protected. At module scope it is visible only within the same package; within an object it is accessible to internal lookups through transparent composition.
+* **`public`** — Declares a binding or property as public. Object properties are accessible wherever the object is otherwise reachable, and module bindings are visible to authorized importers.
+
+Omitting all three visibility modifiers selects **default visibility** (§3.1); it does not set the `Private` flag.
 
 #### Control Flow
 
