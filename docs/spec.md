@@ -530,7 +530,7 @@ Property declarations support shorthand, plus shorthand-prefix operators:
 
 #### 3.1.4 Capture Declaration Mode
 
-Capture lists are a comma-separated list of declarations for properties of a compiler-defined capture environment. Like object properties, their names do not enter the surrounding lexical scope. Unlike object literals, the capture environment does not introduce a `this` topic and cannot be accessed while its captures are initialized. Each capture initializer is evaluated in the surrounding context, without access to the other captures being constructed. Captured bindings become accessible through the function's invisible context reference when the function is invoked (§4.1.11).
+Capture lists are a comma-separated list of declarations for properties of a compiler-defined capture environment. Like object properties, their names do not enter the surrounding lexical scope. Unlike object literals, the capture environment does not introduce a `this` topic and cannot be accessed while its captures are initialized. Each capture initializer is evaluated in the surrounding context, without access to the other captures being constructed. Captured bindings become accessible through the function's invisible context reference when the function is invoked, as a fallback to the function's own lexical declarations (§4.1.11).
 
 #### 3.1.5 Constructor Annotations
 
@@ -726,7 +726,9 @@ print(x);       // prints 10
 
 **Name lookup** in Warble follows a straightforward rule: when you reference an identifier, Warble searches the declarations visible at that point in the current lexical scope, then moves outward through parent scopes. Within a scope, lookup proceeds in reverse declaration order. The newly introduced name of a lexical declaration is already included while processing its initializer (§3.1.7); later declarations are not hoisted into lexical visibility. Access to the values found by lookup is also subject to initialization and visibility rules.
 
-Object namespaces do not participate as scopes in ordinary lexical lookup. Object properties are reached by property lookup, including `this.property` within an object. A function's capture environment is a special compiler-managed namespace whose captured names are made available to the function through its context reference, rather than through a user-visible namespace expression.
+Object namespaces do not participate as scopes in ordinary lexical lookup. Object properties are reached by property lookup, including `this.property` within an object. A function's capture environment is a special compiler-managed namespace whose captured names are made available through its context reference as a fallback when lookup has exhausted the function's own lexical declarations.
+
+At a function boundary, after searching the visible local declarations (including parameter bindings), lookup either searches the explicitly declared capture environment or, when there is no explicit capture list, continues into the surrounding lexical context and implicitly captures any resulting external binding. An explicit capture list, including `[]`, prevents implicit capturing. See §4.1.11 for the detailed lookup rules.
 
 If lookup finds a matching declaration whose value is explicitly `undefined`, the search stops there. The `undefined` declaration still counts as the winning shadowing declaration; it acts as an explicit "not defined here" barrier and prevents lookup from continuing to earlier declarations of the same name.
 
@@ -1744,6 +1746,49 @@ example(); // (9, 1), not (9, 9)
 
 The two `a` declarations in `duplicate` both initialize from the surrounding lexical `a`. Inside the body the captured names obey ordinary reverse-order lookup of the capture environment's properties. In `example`, the initializer of the captured `b` sees the outer `a` (1), not the newly captured `a` (9). A bare name that exists only as an earlier capture is not accessible during capture initialization. These rules apply whether a capture is written in shorthand or with an explicit initializer.
 
+##### Capture Lookup and Local Shadowing
+
+Capture lookup behaves like a transparent lookup into the compiler-defined capture environment, but is subordinate to ordinary lexical lookup within the invoked function.
+
+For an identifier use within a function:
+
+1. Search the visible declarations in the function's local scopes, progressing outward within that function and following ordinary reverse-declaration-order lookup. Parameter bindings participate as local declarations.
+2. If the lookup is satisfied locally, no capture lookup is needed.
+3. If local lookup is exhausted and the function has an explicit capture list, search the properties of its capture environment in reverse declaration order. A successful lookup accesses the captured value through the hidden context reference. If the environment contains no suitable match, the compiler must not implicitly capture a name from the enclosing lexical context.
+4. If local lookup is exhausted and no explicit capture list was supplied, continue lexical lookup in the enclosing context. Where it resolves to an external binding that requires capturing, the compiler arranges an implicit capture and accesses that binding through the capture environment.
+
+A capture list does not introduce ordinary lexical declarations competing on equal terms with the function's parameters and locals. It supplies a fallback namespace after all visible local declarations have been considered. This is why captures precede the parameter declaration in the full function literal syntax.
+
+```warble
+let a = 1;
+let b = 2;
+let c = 3;
+
+let fn = [a, b, c]((a)) {
+  let b = 10;
+  print(a, b, c);
+};
+
+fn(9); // Prints 9, 10, 3.
+```
+
+The first reference resolves to the parameter `a`, the second to the local declaration `b`, and the third to the capture `c`. The captured `a` and `b` still exist in the environment but are not selected by these lookups.
+
+Early name binding and lexical scope continue to apply. For example, a capture can be used before a same-named local declaration is introduced, and the local shadows it from that declaration onward:
+
+```warble
+let x = 1;
+let fn = [x](()) {
+  print(x);  // Capture: 1
+  let x = 2;
+  print(x);  // Local: 2
+};
+```
+
+The same precedence applies to implicit capturing: if a locally visible declaration satisfies the lookup, there is no need to capture an external declaration of that name. A name introduced by a local declaration is visible in its own initializer, so `let x = x;` is a circular initialization rather than a way to extract a same-named capture.
+
+Ordinary shadowing barriers, including an explicitly `undefined` declaration, remain effective; they do not permit lookup to fall through to a capture or an outer binding. An empty explicit capture list offers no fallback captured properties and opts out of automatic capturing.
+
 ##### Explicit Copy or Borrow Capturing
 
 By default, the compiler intelligently decides whether captures should occur by copy or by borrow. To explicitly force one behavior or the other, you can prefix captures with special unary prefix operators:
@@ -1781,7 +1826,7 @@ Destructured parameter bindings are lexical declarations established in the func
 
 Every function has an invisible **context reference** that the function uses to access its captured state. The reference targets the capture environment object created when the function literal was evaluated. This is part of the implementation's calling convention, not another explicit argument to the source-language binary call operator. It is either immutable or mutable.
 
-Conceptually, reading a captured identifier `value` in the invoked function behaves like looking up `value` in the capture environment through this reference. The environment has no user-visible name; its hidden reference is supplied by the call and does not exist as an accessible lookup target during capture initialization.
+When lookup selects a captured identifier `value` after searching local declarations, the resulting access behaves like looking up `value` in the capture environment through this reference. The environment has no user-visible name; its hidden reference is supplied by the call and does not exist as an accessible lookup target during capture initialization.
 
 The context always exists conceptually, even when the function captures nothing. In the captureless case the compiler may optimize away its storage entirely.
 
