@@ -1857,7 +1857,7 @@ Therefore, it is a compile-time error to make an external borrow opaque by copyi
 
 This transparency requirement applies specifically to borrows to imports. Borrows internal to a module are not required to remain transparent; they may be treated as opaque runtime borrows if desired (at the cost of optimization opportunities).
 
-Mutable external borrows are subject to an additional cross-module safety check (§13.2.4): if the borrow crosses a module boundary, the compiler must reject any non-atomic mutation through it.
+External borrows cannot authorize ordinary mutation of another module's state (§13.2.4). Deliberately shared atomic state may have separate rules.
 
 #### 4.2.2 Union
 
@@ -3541,17 +3541,16 @@ tick {
 
 Rules:
 
-* A `tick` loop may appear anywhere in **module context**. It is a compile-time error to place a `tick` loop inside a function body.
-  * **Module context** means code that executes as part of the module's top-level evaluation, including nested statement arms (`if`, `while`, `for`, `do`, etc.). Function bodies (including function literals) are not module context.
+* A `tick` loop is a module-level scheduling construct, not a function-body loop. For now, it is restricted to the top level of a module; whether nested module-context `tick` loops should be permitted is unsettled.
 * A module may contain multiple `tick` loops. Control flows forward: after a `tick` loop terminates, execution continues with the statements that follow it.
 * A `tick` loop runs until it terminates via `break` or until the program is shutting down (in which case it terminates as if `break` had executed).
-* A module must not contain any `public` or `protected` declaration after the compiler has encountered any `tick` loop while scanning the module from top to bottom. In other words: all non-private declarations must appear (textually) before the first `tick` loop in the file, even if that `tick` loop is nested inside other module-context statements.
-  * This restriction ensures that once a module **successfully suspends** at a `tick` boundary (advancing its cycle counter), its externally visible state is fully initialized and will never be partially initialized due to later module-context code.
+* Externally visible module-level declarations (`public` or `protected`) must appear before the first `tick` loop and be fully initialized before the first successful suspension.
 
 Scheduling semantics:
 
-* Each iteration of a `tick` loop ends with an implicit **suspension point**. This suspension point is not written by the user, but it is part of the loop's semantics.
-* Suspending returns control back to the runtime scheduler, which may run other modules or other work before resuming this module for the next iteration. The runtime may also immediately continue the same module to catch up (§13.2.6).
+* Each iteration begins by checking whether the loop should continue. If it should, the loop reaches an implicit **suspension point before executing the body**, including on the first arrival at the loop.
+* Successful suspension completes the current module cycle after the required dependency checks. Upon resumption, execution continues into the body in the next cycle. The runtime may also immediately continue the same module to catch up (§13.2.6).
+* If the loop is not entered, or is exited via `break`, execution proceeds into the following statements without an additional suspension; these statements are part of the current execution region (§13.2.4).
 
 The `tick` loop is the primary surface syntax hook for the module scheduler described in §13.
 
@@ -4197,9 +4196,6 @@ Modules import code explicitly. The syntax for importing is:
 ```warble
 import [delegate] [private|protected|public] identifier from "specifier" [in package] [as "mime_type"];
 import [delegate] [private|protected|public] {a, b as alias} from "specifier" [in package] [as "mime_type"];
-
-import deferred [delegate] [private|protected|public] identifier from "specifier" [in package] [as "mime_type"];
-import deferred [delegate] [private|protected|public] {a, b as alias} from "specifier" [in package] [as "mime_type"];
 ```
 
 * The **specifier** is a string literal resolved as a relative path from the package root directory.
@@ -4207,7 +4203,6 @@ import deferred [delegate] [private|protected|public] {a, b as alias} from "spec
 * The optional `as` clause follows the optional `in` clause. Its argument is a string literal naming a MIME type recognized by the compiler. An unrecognized MIME type is a compile-time error, even when it is otherwise a valid MIME type.
 * If `as` is omitted, the MIME type defaults to `"application/vnd.warble.source"`. This is equivalent to writing `as "application/vnd.warble.source"` explicitly.
 * `delegate` is permitted only for standard-library module imports. It asserts that the selected canonical module is delegable in every permission list of the current package (§10.2.2).
-* `deferred` is permitted only for imports that produce modules. It is a compile-time error to use it with a data-resource MIME type, because data-resource imports create no runtime module dependency.
 * If `public` or `protected` is omitted, the imported binding defaults to `private` visibility and remains local to the current module.
 
 **Examples**:
@@ -4250,7 +4245,7 @@ An `application/json` import produces the literal matching the root JSON value: 
 
 The octet-stream integer representation is provisional and may change in a future version of the language. The `as` clause is intentionally extensible: a MIME type rejected today may be supported by a future compiler. Until then, arbitrary resources can be imported with `application/octet-stream`.
 
-Imports produce **default** bindings rather than `const` bindings. For module imports, this means the imported binding itself is not directly writable, but it also does not act as a deep immutability wall. Mutable access to imported state is modeled explicitly through mutable borrows (`*` / `:`), and any such cross-module mutation is then checked for thread safety separately (§13.2.4). Data-resource imports produce literal bindings and have no cross-module state.
+Imports expose ordinary module state immutably to the importing module. A dependent may read or copy that state but cannot perform ordinary mutation through the import, including through an indirectly exposed reference or function context (§13.2.4). Deliberately shared atomic state may have separate rules. Data-resource imports produce literal bindings and have no cross-module state.
 
 Modules are shared: multiple imports of the same module access the same instance.
 
@@ -4291,20 +4286,9 @@ public tau = 2.0 * pi; // pi is also available locally for use within this modul
 
 With destructuring, only the specifically named bindings become visible through the current module — not the module they came from, and not any of its other public bindings. This makes `import public {a, b} from ...` a precise tool for building minimal, deliberate public APIs.
 
-##### Deferred imports (`import deferred`)
+##### Deferred and circular imports (Unsettled)
 
-`import deferred` is an explicit escape hatch that relaxes same-pass ordering between modules.
-
-Semantics:
-
-* Deferred imports may participate in cycles.
-* Reads through a deferred import observe the dependency module's visible state from the **previous successful suspension point** (the previous committed module cycle), not necessarily the state produced in the current scheduling pass.
-* Because this can observe "stale" values by design, deferred imports are intended for cyclic dataflow and feedback loops where a one-cycle delay is acceptable (or desired).
-
-Initialization restriction:
-
-* It is a compile-time error for a module to read any binding imported via `import deferred` before that module has successfully suspended at least once (i.e. before its first `tick` boundary that advances the module cycle counter).
-* In practice, this means deferred imports are only used inside `tick` loops. The compiler must be able to prove the restriction.
+Circular module dependencies are an intended feature for cyclic dataflow and feedback loops. An import that becomes usable only after the importing module has successfully suspended at least once may allow the compiler to infer deferred ordering. The syntax and precise synchronization semantics are not settled; in particular, the ordinary scheduling rules do not guarantee a separate snapshot of a previous cycle (§13.2.10). Normal imports are subject to the acyclic dependency and completion rules in §13.2.
 
 #### 10.3.2 Module Visibility
 
@@ -4451,7 +4435,7 @@ let config = assume load_config();
 
 ## 13 Concurrency & Parallelism
 
-Warble programs are inherently concurrent. A pool of worker threads executes modules in parallel, respecting the static module import graph and providing explicit suspension points (`tick`, `await`) that allow work to be interleaved efficiently.
+Warble programs are inherently concurrent. A pool of worker threads executes modules in parallel, using compiler-inserted barriers and implicit suspension points in `tick` loops to coordinate publication of module state. Asynchronous tasks and `await` provide additional ways to interleave work (§13.4).
 
 Note: the `yield` statement is a feature of union / generator functions (§4.2.2, §7.5) and is unrelated to module scheduling.
 
@@ -4467,11 +4451,11 @@ Under normal operation, the main thread sleeps while the worker threads execute 
 
 #### 13.1.2 Health Monitoring
 
-On each monitoring wakeup, the main thread reads the pool's shared metadata to verify that progress is still being made. Workers publish lightweight diagnostics—their current worker cycle counter and a recent timestamp—that the main thread can inspect without acquiring locks. Using these values alongside the cycle history buffer (§13.2.9), the main thread checks whether the pool is advancing at a reasonable rate. Under normal operation this check is cheap and the main thread returns to sleep immediately.
+On each monitoring wakeup, the main thread reads the pool's shared metadata to verify that progress is still being made. Workers publish lightweight diagnostics—their current worker cycle counter and a recent timestamp—that the main thread can inspect without acquiring locks. Using these values alongside the root epoch and cycle history (§13.2.9), the main thread checks whether the pool is advancing at a reasonable rate. Under normal operation this check is cheap and the main thread returns to sleep immediately.
 
 #### 13.1.3 Stall Detection
 
-A **stall** occurs when workers are failing to make progress but have not detected this themselves. The no-progress backoff mechanism (§13.2.6) handles most stalls internally: when workers detect they are stuck, they stop and wake the main thread. If a stall goes undetected by the workers, the main thread's periodic monitoring wakeup provides the fallback.
+A **stall** occurs when workers are failing to make progress but have not detected this themselves. The no-progress backoff mechanism (§13.2.6) avoids repeated tight spinning and allows other work to run. If a stall persists, the main thread's periodic monitoring wakeup provides a fallback. A lack of progress is a diagnostic rather than proof of deadlock.
 
 When the main thread determines—via cycle history and timing heuristics (§13.2.9)—that the pool is in an unrecoverable stall, it:
 
@@ -4494,7 +4478,7 @@ When the main thread wakes—either because other workers stopped or because the
 
 ### 13.2 Module Scheduling
 
-This section describes the runtime model used to execute **modules** concurrently.
+This section describes the scheduling model for a statically established, acyclic module graph. The scheduler permits execution to run ahead of a module's dependencies, but constrains externally observable mutation, external reads, and the completion of each cycle.
 
 #### 13.2.1 Modules as Singleton Tasks
 
@@ -4508,419 +4492,277 @@ Module entry points are runtime-owned (users do not call them directly). Concept
 
 * `bool module_entry(u64 target_cycle)`
 
-Where `target_cycle` is the scheduling anchor used for eligibility checks, and the return value indicates whether the module should be retried again in the current scheduling pass (§13.2.6).
+Where `target_cycle` is the scheduling anchor for that attempt, and the return value indicates whether the module should be retried (§13.2.6).
 
-Execution model:
-
-* The runtime always calls the same function entry point when attempting to run a module.
-* The entry point performs a fast eligibility check and then attempts to claim the module.
-* After a successful claim, control transfers (via an internal jump) to the module's current resume point.
-
-Initially, the resume point is the location immediately after this jump, so the first successful claim starts execution at the top of the module.
+The entry point checks eligibility, attempts to claim the module, and transfers control to the module's resume point. Initially, the resume point starts execution at the top of the module. A blocked attempt resumes from where it stopped, rather than starting the region over again.
 
 #### 13.2.2 Dependency Lists (Imports)
 
-Each module instance carries a dependency list of pointers to other module instances.
+Each module instance carries a list of pointers to its dependency modules. A normal static `import` establishes a dependency edge when it resolves to a module; data-resource imports that produce literals do not create module dependency edges. Static imports are discovered during compilation, regardless of whether their declarations are placed inside a conditional statement or another scope.
 
-* A module depends on another module exactly when a normal `import` resolves to a module. Imports that embed data resources as literals do not create dependency edges.
-* The normal import graph must be acyclic (a DAG) and is known at compile time.
-* Using `import deferred` is an explicit escape hatch that relaxes same-pass ordering and may participate in cycles (§10.3.1, §13.2.4).
+The normal module graph must be acyclic (a DAG). The **root module** directly or indirectly depends on every participating module. It is the common point at which completion of a program-wide cycle is established.
 
-Additionally, the runtime and compiler conceptually also operate on the reverse relationship:
+The compiler ensures that the completed epoch of a module cannot advance beyond the completed epoch of any of its normal dependencies. This transitively makes the root's completed epoch a lower bound on completion throughout the graph.
 
-* A module has a **dependent** when that other module imports it.
+A module needs to know its dependencies and the root module, but does not need to maintain a list of its dependents. In particular, the write barrier does not iterate over dependents.
 
-Dependents are used by the compiler to build write barriers for non-private state (§13.2.4).
+Circular imports and dynamically loaded modules require additional rules; see §13.2.10.
 
-#### 13.2.3 Module Cycle Counters (Half-Cycles)
+#### 13.2.3 Module Epochs (Half-Cycles)
 
-Each module maintains an atomic unsigned 64-bit **cycle counter**.
+Each module maintains an atomic unsigned 64-bit **epoch** (also called its cycle counter).
 
-* The counter is advanced by **one** when a worker thread successfully claims the module for execution.
-* The counter is advanced by **one** again when the worker thread finishes its current run of the module (either by suspending at a `tick` boundary, or by reaching module completion).
+* An even epoch `2k` means that the module has completed `k` cycles and is not currently claimed by a worker.
+* An odd epoch `2k + 1` means that a worker has exclusively claimed the module for its next cycle.
+* A claim advances the epoch by one (even to odd).
+* Successful completion advances the epoch by one again (odd to even), announcing completion of the cycle.
+* A blocked attempt releases its claim by decrementing the epoch by one (odd to the preceding even). This does not announce completion.
 
-This means each full "cycle" of module execution advances the counter by 2; the intermediate value is a **half-cycle**.
+An even epoch does not necessarily signify that execution of the next cycle has not begun. A module may have performed some work before blocking and will resume that work when claimed again. The completed full-cycle count, obtained by dividing the epoch by two with integer division, never decreases.
 
-Interpretation:
+Epochs use `u64` and must not overflow during execution. A distinguished maximum even value represents a permanently completed module (§13.2.7).
 
-* **Even** cycle count: the module is idle (not currently owned by any worker thread).
-* **Odd** cycle count: the module is in progress (currently owned by exactly one worker thread).
-
-The runtime stores cycle counters in `u64` and assumes they do not overflow during a program run.
-
-A module may also temporarily *abort* a run attempt after claiming (for example, because it hit a compiler-inserted barrier). In this case the module must undo the claim by decrementing its cycle counter back to the prior even value before returning to the scheduler (§13.2.6).
+Epoch operations also establish memory ordering. A worker acquiring a module must observe its saved resume point and state; a worker observing the completion of a dependency must observe its published state. Claiming uses acquire synchronization, completion and release use release synchronization, and barrier observations use acquire loads (or equivalent stronger synchronization).
 
 ##### Worker Cycle Counter (Core)
 
-Each worker thread maintains an atomic, publicly observable unsigned 64-bit **worker cycle counter**.
+Each worker maintains a separate atomic, publicly observable unsigned 64-bit **worker cycle counter**. It advances by one at the beginning of a local scheduling pass and by one when that pass ends.
 
-* The worker advances its cycle counter by one when it begins a scheduling pass.
-* The worker advances its cycle counter by one again when it completes that pass (when it swaps its buffers; see §13.2.6).
+The odd worker counter provides the normal `target_cycle` used to select work. It is not the epoch of every module the worker executes, nor does finishing a worker pass imply that a global cycle has completed. In particular, a worker may help a dependency that is further behind its own scheduling pass.
 
-This makes the worker's cycle counter a half-cycle counter in the same sense as module cycle counters.
-
-The worker cycle counter is a core part of the scheduling design: it provides an anchor value that prevents a worker from accidentally running the same module multiple times within a single scheduling pass.
+The semantic tests performed by barriers always use the currently owned module's actual epoch, not the worker's target.
 
 #### 13.2.4 Eligibility and Barriers
 
-This scheduler model uses **optimistic execution with compiler-inserted barriers**.
+The scheduler uses **eager execution with compiler-inserted barriers**. A module can begin running without first waiting for all of its dependencies to complete. The compiler inserts `ReadBarrier` and `WriteBarrier` instructions where synchronization is required, and inserts any remaining dependency checks before announcing completion of a cycle.
 
-At the start of a module entry call, the entry point performs a fast eligibility check based on the `target_cycle` parameter and the module's cycle counter `cm`:
+A barrier is an ordinary part of the module's control flow. It does not require a separate dependency-checking prelude before every claim. During code generation, the barrier instructions expand into atomic epoch checks and conditional suspension logic.
 
-* If `cm >= target_cycle`, the module is considered already handled for this scheduling pass and returns `false`.
-* If `cm` is odd, the module is currently in progress on some worker and returns `false`.
+##### Execution regions
 
-Otherwise, `cm` is even and `cm < target_cycle`, so the entry point attempts to claim the module (§13.2.5). If the claim succeeds, the module begins executing user code at its resume point.
+A region is the portion of execution between successful suspension points, including the initialization region before the first suspension. The implicit suspension point of a `tick` loop occurs at the **beginning** of the iteration (§7.4.4), after the condition to continue has been checked and before the body runs.
 
-Instead of attempting to fully establish dependency readiness up front, the compiler inserts read and write barriers directly into module code to prevent data races and to enforce safe ordering close to where data is actually accessed. A minimum of one read barrier is always emitted per module import, even when no bindings are read (see below). Data-resource imports have no dependency module and require no barrier.
+For example:
 
-##### Read barriers (imports)
+```warble
+// Initialization region
 
-For each read of an imported binding (an **external borrow**), the compiler inserts a barrier that suspends the current module run attempt if the dependency module is not safe to read.
+tick {
+  // Resumed region
+}
 
-Conceptually, before an imported binding like `A.value` is read in module `B`, the compiler emits logic equivalent to:
+// Still in the current region if the loop was exited via break.
+```
 
-* If `A.cycle` is odd (in progress), suspend the current run attempt.
-* If `A.cycle <= target_cycle`, the dependency has not completed this scheduling pass. In this case:
-  * `B` must suspend its current run attempt (it cannot proceed with the read).
-  * If `A.cycle` is **even**, `B` should attempt to run `A` once for the same `target_cycle` *before* returning to the scheduler.
+Exiting a loop does not itself advance the epoch. Code following a `tick` is therefore not necessarily a new region. The compiler reasons about actual control-flow paths and suspension points rather than simply numbering statements. Another successful suspension begins another cycle; a barrier-triggered suspension merely interrupts the current cycle.
 
-To avoid deadlocking write barriers, `B` must release its claim before attempting to run `A`:
+##### Read barriers
 
-* `B` updates its resume point to the barrier site (or an equivalent internal block).
-* `B` undoes its claim (odd → prior even) by decrementing its cycle counter by 1.
-* The worker then attempts to call `A`'s entry point once with the same `target_cycle`.
-* `B` then returns `true` (blocked) so it will be retried later in the current scheduling pass.
+A module must establish that an external dependency has completed the current cycle before reading its externally observable mutable state.
 
-The second check enforces ordering: while module `M` is running for `target_cycle`, it may only read an imported binding from a dependency module that has already **completed** this scheduling pass. Since successful completion advances a module cycle counter by 2, this is exactly the condition `dependency_cycle > target_cycle` (and even).
+Let `c` be the current module's odd epoch, and `d` the epoch loaded from the dependency. The read barrier is:
 
-##### Guaranteed barrier per import
+* If `d > c`, proceed.
+* If `d == c`, release the current module and arrange a retry. The dependency is already being run for the required cycle.
+* If `d < c`, release the current module and arrange a retry. If the dependency is unclaimed (even), the worker should attempt to claim and run that dependency.
 
-The compiler must ensure that every normal import that resolves to a module produces **at least one read barrier** against the imported module somewhere in the importing module's code, regardless of whether any binding from that module is ever actually read.
+A dependency that is odd but greater than `c` is **also** safe to read. It has already completed the reader's cycle and is now working ahead. Its write barriers prevent it from changing externally observable state while the reader is still using it.
 
-If a module imports another module purely for side effects and never reads any of its bindings, the compiler must insert a synthetic read barrier against that dependency. This barrier is logically equivalent to a read of a non-existent binding — it checks the dependency's cycle counter and suspends if the dependency has not yet completed the current scheduling pass, but it does not access any data.
+For example, a reader with epoch `11` may read a dependency at epoch `12` or `13`, but not at `10` or `11`.
 
-**Rationale:** Without this guarantee, an import with no reads creates no ordering constraint at runtime. The two modules would be free to cycle independently, violating the semantic contract of `import`: that the dependency has run at least once before the importer runs.
+When helping a dependency, the worker uses the blocked module's actual epoch `c` as the target, and not a possibly later worker cycle. The dependency only needs to complete the cycle that is blocking the reader.
 
-The barrier must cover every import individually. It is not sufficient for the importing module to happen to be constrained *transitively* through a different import that does have reads. Transitive constraints do not compose in the right direction to guarantee per-edge ordering.
+Read barriers are not required for static immutable data. Runtime-initialized immutable data must still be known to have been initialized before it is accessed. The compiler tracks the actual state being accessed, including external borrows and reads through functions, rather than merely whether the syntax contains a direct module lookup.
 
-In practice, the compiler can check this trivially at compile time: for each import edge, if no read barrier was emitted against that module anywhere in the compilation of the module body, emit one synthetic barrier at the start of the module's entry point, before any user code.
+A successful read barrier establishes readiness for the remainder of the current cycle. Redundant checks can be eliminated where the compiler proves that a successful check dominates the subsequent access.
 
-##### Deferred read barriers (`import deferred`)
+##### Write barriers
 
-Reads through `import deferred` do not require the dependency to be ahead of the current module's `target_cycle`.
+Only the owner of ordinary module state may mutate that state. Before a module writes to mutable memory that is externally observable, the compiler inserts a write barrier.
 
-Instead, a deferred import reads the dependency's visible state from the **previous committed cycle** (the previous successful suspension point). This makes cyclic dataflow possible without deadlocking on same-pass ordering.
+Let `c` be the current module's odd epoch, and `r` the root module's epoch. The write barrier passes when:
 
-Barrier requirements for deferred reads:
+```text
+(r / 2) >= (c / 2)    // integer division
+```
 
-* A deferred read is a compile-time error before the importing module's first successful suspension point (§10.3.1).
-* At runtime, a deferred read must not observe uninitialized dependency state, and it must read from the dependency's committed snapshot for the **previous** scheduling pass (one full module cycle behind the current pass).
-  * Therefore, after the usual "in progress" check (`A.cycle` odd), the deferred read barrier must suspend unless `A.cycle + 2 > target_cycle`.
-    * This is equivalent to checking `A.cycle > target_cycle - 2` ("completed at least the previous scheduling pass"), but expressed without unsigned underflow.
-  * If the barrier blocks and `A.cycle` is even, the importing module may attempt to run `A` once for the same `target_cycle` before returning (as with strict imports).
+In other words, the root must have completed the preceding full cycle. The writer must not publish changes while it is working ahead of the root.
 
-The exact implementation strategy is runtime-defined. One common strategy is to publish visible state at suspension points and retain at least one previous published version so deferred reads can always observe the prior committed state.
+For a writer with epoch `11`, a root epoch of `10` or `11` satisfies the barrier, while `8` and `9` do not. The root need not be inactive; it may already be executing the same cycle as the writer.
 
-After the barrier succeeds, the read may proceed.
+If the barrier fails, the writer saves its resume point and releases its claim, to retry after the root catches up. Once the write barrier has passed within a cycle, it cannot become false in that cycle because the root's completed full-cycle count never decreases.
 
-The compiler may avoid repeating checks along a single control path once the dependency has already been observed safe to read.
+The reason the root suffices is that completion constraints apply transitively throughout the graph. When the root has completed a cycle, every participating module has completed at least that cycle. Therefore, all readers from the preceding cycle have finished. Readers from the current cycle cannot pass their read barriers against the writer until it completes that cycle.
 
-##### Write barriers (mutable non-private bindings)
+Writes to truly private state need no root barrier. The relevant distinction is whether the memory can be observed from another module, not only whether the declaration has a public visibility flag. For example, a private buffer exposed through a public view or a function can be externally observable. The compiler must also guard destruction, reallocation, and other operations that would invalidate externally observable memory.
 
-For each write to a mutable `public` or `protected` binding in module `A`, the compiler inserts a barrier that suspends the current module run attempt if any dependent module that may read that binding is currently in progress.
+This allows a module to perform expensive work in private storage while it is running ahead, then publish the result:
 
-If module `B` contains a read of `A.value`, then before a write to `value` inside `A`, the compiler emits logic equivalent to:
+```warble
+let temp = SomethingExpensive();
+value = temp; // Write barrier if value is externally observable.
+```
 
-* If `B.cycle` is odd (in progress), suspend the current run attempt.
+Only the publication must wait for the root. The computational work preceding it may already have been performed. This overlap is important to throughput: workers can begin preparing the next cycle while another worker is still executing the root of the current cycle.
 
-If multiple dependents may read the binding, the check is the disjunction of those dependents.
+The published state is not inherently a separate snapshot. It remains in the owner's ordinary module storage; the barriers determine when that storage may be read or changed.
 
-The compiler may omit dependents that never read the binding, and may avoid repeating checks along a single control path once a dependent has already been observed not in progress.
+##### Completion checks (guaranteed dependency barriers)
 
-If a dependent reads a binding only through `import deferred`, the compiler may omit that dependent from the write barrier for that binding, because deferred reads observe the prior committed state.
+Before a module advances its completed epoch, it must establish that **each of its normal dependencies** has already completed the cycle. Otherwise it could complete ahead of a dependency, invalidating the root's role as a completion watermark.
+
+This is the same epoch comparison used by a read barrier. A distinct completion-barrier instruction is not necessary.
+
+For every path to a successful suspension or module completion, the compiler must establish a successful read barrier against each required dependency during that cycle. A barrier already passed for an actual read suffices; where a dependency has not yet been checked, the compiler emits a synthetic read barrier before completion. This applies even to imports used only for side effects and to paths that never read an imported binding.
+
+Checks can be eliminated where their results are already established (including permanently completed dependencies), but the completion relationship itself must be preserved. Merely emitting a barrier somewhere in the source is insufficient, as control flow might skip it.
+
+This permits a module, even the root, to complete its own computational work before all of its dependencies have finished. It must still wait before announcing completion.
 
 ##### External borrows must remain analyzable
 
-These barriers rely on the compiler being able to observe and reason about every read of an imported binding.
+These barriers rely on the compiler being able to observe every access to imported state and preserve its lifetime. External borrows must remain transparent (§4.2.1). A borrow cannot be concealed in an opaque value to bypass the barriers or used after the memory it refers to can be destroyed or replaced.
 
-Warble therefore requires that external borrows remain transparent and must not be made opaque to the compiler (§4.2.1).
+A successful check protects reads within the current cycle; it is not a lifetime guarantee across suspension into later cycles. Any subsequent access requires the appropriate readiness and lifetime guarantees for that cycle.
 
-##### Cross-module mutable borrows
+##### Cross-module mutation
 
-A foundational rule of Warble's scheduler model is that a dependent module must not perform a **non-atomic mutation** of state owned by one of its dependency modules. This is what allows multiple dependents of the same completed dependency to run safely in parallel.
+Imports expose ordinary state immutably to their dependents. An importer can read and copy published state, but cannot perform ordinary mutation through an import, directly or through a function's captured context. An owned copy can be mutated freely by its new owner.
 
-The rule is enforced on mutable borrows rather than by pretending imports are `const`. When a mutable borrow crosses a module boundary, the compiler checks whether the requested mutation is thread-safe:
+The same rule applies to mutable access to state indirectly exposed through an object, reference, view, or other interface. Visibility and context mutability alone do not authorize a dependent to change another module's state.
 
-* If the target operation is atomic, the mutation is permitted.
-* Otherwise, the mutation is a compile-time error.
-
-Because external borrows must remain transparent (§4.2.1), this check cannot be bypassed by storing the borrow in an opaque wrapper or by routing it through a union.
-
-```warble
-// In module A:
-public mut value = 1;
-
-// In module B:
-import A from "A";
-A:value += 1;    // error — non-atomic mutation across module boundary
-```
-
-Atomic non-private state is the intended escape hatch for deliberate shared mutation:
-
-```warble
-// In module A:
-public mut count: atomic_i32 = 0;
-
-// In module B:
-import A from "A";
-A:count += 1;    // legal — atomic mutation across module boundary
-```
-
-The caller must still explicitly acknowledge the side effect by forming a mutable borrow (`A:value`, `*A.value`, and so on). The cross-module check only decides whether that already-explicit mutation is safe.
-
-##### Visible functions with mutable context
-
-The same safety rule applies to non-private functions that capture state. A mutable call into another module is only legal when the callee's mutable context is **thread-safe**.
-
-A function is thread-safe for cross-module mutable calls when every mutation reachable through its mutable context is atomic. This property is inferred transitively:
-
-* If the function performs a non-atomic mutation through captured state, it is not thread-safe.
-* If it calls another function through mutable context and that callee is not thread-safe, it is not thread-safe.
-* Only when the entire reachable mutable-context call graph is atomic may the visible function be called mutably from another module.
-
-```warble
-// In module A:
-mut count: atomic_i32 = 0;
-public const increment = [*count]() { count += 1; };
-
-// In module B:
-import A from "A";
-A:increment();   // legal — every mutation through increment's context is atomic
-```
-
-This inference is separate from ordinary context mutability. A function may require mutable context within its own module yet still be illegal to call mutably across a module boundary if any reachable mutation is non-atomic.
+Atomic operations (§13.3) are a separate possible mechanism for deliberately shared state. Their precise cross-module interface is not settled; ordinary module publication must not rely on arbitrary atomic mutations by dependents.
 
 #### 13.2.5 Claiming a Module
 
-To claim a runnable module `m`, the worker thread performs an atomic compare-exchange:
+To attempt execution, a worker loads the module epoch `cm`:
 
-* Expected value: `cm` (even)
-* Desired value: `cm + 1` (odd)
+* If `cm >= target_cycle`, the module has already been handled for the requested pass.
+* If `cm` is odd, another worker owns it.
+* Otherwise, the worker may attempt to claim it, provided doing so would not exceed the permitted amount of work ahead of the root.
 
-If the compare-exchange succeeds, the worker exclusively owns the module until it advances the cycle counter again.
+A claim is an atomic compare-exchange with expected value `cm` (even) and desired value `cm + 1` (odd). If it succeeds, the worker exclusively owns the module and continues at its saved resume point. If the claim fails because another worker has acquired or advanced the module, the attempt is abandoned; the successful owner assumes responsibility for rescheduling.
 
-If it fails, some other worker either claimed the module or advanced it; the worker must abandon this attempt and look for other work.
+A module may run ahead of the root, but the runtime imposes a finite limit on how many cycles it can run ahead. The same limit applies when immediately claiming another cycle after successful suspension. One full cycle of extra work is a possible limit (for example, when the root is at epoch `10` or `11`, a leaf could be allowed to reach `13` and complete at `14`). The exact amount is implementation-defined. An otherwise eligible module that is temporarily prevented from claiming due to this limit must remain eligible for a later retry and must not be lost from scheduling.
+
+The root-relative limit prevents an inexpensive leaf from running indefinitely ahead and also constrains worker scheduling passes when their local work has been exhausted.
 
 #### 13.2.6 Suspension and Rescheduling (`tick`)
 
-The primary source-level suspension mechanism for modules is the `tick` loop (§7.4.4).
+The source-level cycle boundary is the implicit suspension point of a `tick` loop (§7.4.4). After passing the completion checks, a module saves the location where execution resumes (immediately after the suspension point, before the body of the iteration).
 
-Warble has no general-purpose keyword to manually suspend module execution. Module suspension points arise only from `tick` loop boundaries and compiler-inserted barriers.
+Let `c` be the current odd epoch. The worker can either release the module or immediately run another cycle to catch up:
 
-At the implicit suspension point at the end of each `tick` iteration, the module either schedules itself to run again later or (if it is lagging) immediately begins another cycle to catch up:
+* If `c + 1 < target_cycle`, the next cycle is still needed for the requested target. Provided the root-relative lead limit permits it, the worker can advance the epoch directly from `c` to `c + 2`, keeping the module claimed, and transfer control to its resume point.
+* Otherwise, the worker enqueues the module entry into its private inactive buffer and advances the epoch from `c` to `c + 1`, releasing the module.
 
-* The module updates its resume point to the location where execution should continue (typically the `tick` loop's iteration check).
-* The worker then decides whether to release the module or immediately run another cycle to catch up.
-
-Let `c` be the module's current cycle counter value at the suspension point. At this moment the module is owned by the worker and `c` is odd (the half-cycle acquired by the successful claim).
-
-Catch-up rule (to prevent falling behind a worker's target cycle):
-
-* If releasing the module would still leave it behind the current `target_cycle` (i.e. if $c + 1 < target\_cycle$), then the worker must not release the module yet. Instead it:
-  * advances the module cycle counter by 2 (`c` → `c + 2`), keeping it odd and still owned,
-  * immediately transfers control to the resume point it just selected.
-
-This represents "finish this run" (+1) and "claim the next run immediately" (+1) without ever transitioning the module to an idle (even) state.
-
-If the module remains behind `target_cycle` after beginning the next cycle, this catch-up behavior may repeat, allowing the module to run multiple cycles back-to-back while it remains owned by the same worker.
-
-Otherwise (the module is caught up for this `target_cycle`), the normal suspension behavior occurs:
-
-* The worker enqueues the module's (fixed) entry point into a thread-local **inactive** buffer.
-* The worker advances the module cycle counter by 1 (`c` → `c + 1`) to mark the module idle again and returns to the scheduler.
-
-**Implementation note:** The cycle advancement at the end of a run (whether `+1` for release or `+2` for catch-up) does not require a compare-exchange. While the cycle counter is odd, the module is exclusively owned by one worker, so this step can be performed as an atomic store of the previously observed value plus the increment (for example `cycle.store(c + 1)` or `cycle.store(c + 2)`).
-
-In practice, this catch-up behavior is only expected to matter for top-level module execution where `target_cycle` is derived from `worker_cycle`.
+The direct advancement by two both publishes completion of the current cycle and claims the next one. It does not require the epoch to be observed as even in between. As long as the worker owns the module, it can advance the epoch with an atomic store rather than a compare-exchange, with the necessary publication ordering.
 
 ##### Barrier-triggered suspension (blocked run attempt)
 
-In addition to `tick` suspension, module code may suspend due to a compiler-inserted read or write barrier (§13.2.4).
+A failed barrier does not complete a cycle.
 
-When a barrier suspends a run attempt, the module is considered **blocked** and it must not advance its cycle:
+* Save the resume point at the barrier (or an equivalent internal block).
+* Release the claim by storing `c - 1`, the preceding even epoch.
+* Retain the module for rescheduling in the current pass.
+* If a read barrier observed an incomplete, unclaimed dependency, attempt to execute the dependency for target `c`.
 
-* The module updates its resume point to the barrier site (or an equivalent internal block) so that the barrier is re-evaluated on the next attempt.
-* The module undoes its claim by decrementing its cycle counter by 1 (odd → prior even).
-* The module returns `true` to request a retry later in the current scheduling pass.
+The worker must release the blocked module before attempting the dependency. It may then retry the blocked module immediately or return to its scheduling pass. A dependency that itself blocks must also be retained for retry; helping a dependency cannot cause it to disappear from the scheduler.
 
-This rollback rule ensures that a barrier collision does not incorrectly "consume" the current scheduling pass.
+The module's state and any work already performed remain intact. Upon reacquisition, execution resumes at the saved point and re-evaluates the failed barrier. Barriers therefore do not conflate interrupted execution with successful publication.
 
-Each worker thread maintains two private buffers of pending module entry points.
+##### Worker-private scheduling buffers
 
-These buffers store module entry points (conceptually, functions of the form `u64 -> bool`).
+Each worker maintains two private vectors of non-owning module entry pointers:
 
-* **Active** buffer: entry points to run in the current scheduler pass.
-* **Inactive** buffer: entry points scheduled for a later pass (including modules that suspended at a `tick` boundary).
+* **Active**: work to attempt in the current local pass.
+* **Inactive**: work to attempt in a later local pass, normally the next cycle.
 
-Each worker also maintains an index into the active buffer.
+The worker maintains an index into active and records its initial length as `start_length`. It reads the next entry, advances the index as appropriate, and attempts to run it with `target_cycle = worker_cycle`.
 
-At the beginning of each scheduling pass, the worker also records the active buffer's initial length `start_length`.
+A successful suspension enqueues the entry in inactive. An interrupted attempt requests a retry in active. If a module is already handled for the target, is owned by another worker, or is permanently complete, the worker forgets that entry. An owner that completes or releases a blocked module is responsible for ensuring its continuation is scheduled where necessary.
 
-* To get work, the worker reads the function pointer at `active[index]`, increments `index`, and calls it with `target_cycle = worker_cycle`.
-* When `index` reaches `active.length`, the worker has no more work in the active buffer. It then:
-  * sets `active.length = 0` (clearing without destructing),
-  * sets `index = 0`,
-  * swaps the active and inactive buffers by swapping their backing pointers (no copying),
-  * advances the worker cycle counter by one to mark completion of the scheduling pass.
+When active is exhausted, the worker swaps the two buffers, clears the old active buffer by resetting its length, resets its index to zero, records the new `start_length`, and advances its local pass. The vectors contain non-owning pointers, so no element copying or destruction is required for the swap or clear. No other worker accesses these vectors; they require no synchronization.
 
-##### Return Value and Same-Pass Retry
+A local pass may finish without every module finishing that cycle. Worker passes and module epochs are distinct, and workers must not repeatedly advance empty passes without regard for the root-relative lead limit.
 
-The module entry point returns a boolean that represents whether the attempt was **blocked**.
+##### Return value and same-pass retry
 
-* `true` means: **blocked**. The module began a run attempt but suspended at a compiler-inserted barrier (§13.2.4), rolled back its claim, and should be retried later in the same scheduling pass.
-* `false` means: **not blocked**. Do not requeue it for retry in this scheduling pass. This includes cases where the module successfully ran (or suspended and scheduled itself via `tick`), chose not to run because it was already handled for this `target_cycle`, observed that it is already in progress, or observed that it is complete.
+The module entry point returns a boolean:
 
-When a worker calls a module entry point from its active buffer:
+* `true` means that the module is blocked and its continuation needs to be reconsidered. This includes a claimed module that released at a barrier, or a module that cannot yet be claimed due to the lead limit.
+* `false` means no retry of that entry is needed for the current attempt. It was handled, scheduled itself after successful suspension, is permanently complete, or another worker is responsible for it.
 
-* If the call returns `true`, the worker arranges for that same module entry point to be reconsidered later in the same scheduling pass. The exact mechanism depends on which phase the worker is in (§13.2.6).
+A caller processing a normal active entry schedules blocked attempts for retry. Recursive attempts to help dependencies must honor the same return-value contract. A blocked module must remain scheduled until it is successfully handled, or until responsibility for it passes to another worker that has claimed it.
 
-This same-pass retry rule applies to top-level scheduling calls anchored to the worker cycle. Module code does not recursively schedule dependencies in general; the only dependency-running behavior is the read-barrier attempt described in §13.2.4.
+##### Progress detection and backoff
 
-##### Progress Detection and Backoff
+Appending each blocked attempt indiscriminately would produce unbounded retries and potentially unbounded active-buffer growth. The worker uses `start_length` to distinguish two phases:
 
-Same-pass retry by requeueing into the active buffer is an optimization that can become pathological when a worker has exhausted all other work: if the only runnable candidate(s) repeatedly hit barriers and yield, a naive loop would continuously re-attempt the same blocked modules, rapidly appending duplicates and wasting CPU.
+* **Initial phase** (`index < start_length`): process the entries that were present at the start of the pass. Append blocked entries to the end of active.
+* **Retry phase** (`index >= start_length`): process the appended region in place rather than appending the same blocked entries again.
 
-To prevent this, each worker must implement a backoff strategy that detects "no progress" while processing rescheduled work and avoids tight spinning.
+A retry sweep can use swap-pop filtering. Leave a blocked entry in place and advance the index. Remove a resolved entry by swapping it with the last entry and popping the last element, then attempt the newly swapped-in entry at the same index. Additional work discovered by helping must likewise be bounded or deduplicated as necessary.
 
-Definitions:
+A full sweep in which no entry is removed is a useful indication that the worker may not be making progress, though not proof: modules may have executed instructions before encountering another barrier.
 
-* `start_length` is the active buffer length recorded at the beginning of the scheduling pass.
-* When `index` first reaches `start_length`, the worker has exhausted everything that was in `active` at pass start; any remaining work in `active[index..]` exists only because it was rescheduled during this pass.
+When retries are not producing progress, the worker can search for other eligible modules, perform runtime maintenance, yield to the OS, or sleep with backoff. Blocked entries may be carried over to inactive and retried on a subsequent pass, allowing other work to proceed. Advancing a worker pass in this way does not advance any blocked module's epoch.
 
-Two-phase scheduling pass:
+The exact retry budget, fallback priority, and backoff policy are implementation-defined. The scheduler must avoid unbounded tight spinning and must continue to provide opportunities for eligible modules to run.
 
-* **Initial phase** (`index < start_length`): the worker runs the modules that were present at pass start.
-  * If a call returns `true` (blocked), the worker pushes that module entry point to the end of the **active** buffer, so it will be retried later in the same pass.
-* **Rescheduled phase** (`index >= start_length`): the worker is iterating only over modules that were rescheduled during this pass.
-  * In this phase, the worker must not repeatedly append the same blocked modules to `active`.
-  * Instead, the worker treats the tail of `active` as a set (order is irrelevant) and performs in-place filtering.
+##### Work discovery, migration, and locality
 
-Rescheduled-phase filtering (one reasonable strategy):
+The runtime can seed workers with subsets of modules, or start from the root and discover work by traversing dependency lists. When a worker exhausts its local work, it can traverse the dependency graph (or scan the global module table) to look for modules that are eligible to run. Traversal must not stop merely because an intermediate module is owned by another worker or already handled.
 
-* The worker processes the rescheduled region using a swap-pop strategy:
-  * Let `rescheduled_begin = start_length`.
-  * While `index < active.length`:
-    * Call `active[index]`.
-    * If it returns `true` (blocked), leave it in place and advance `index`.
-    * If it returns `false` (not blocked), remove it from the rescheduled region by swapping it with `active.last` and popping the last element. (Do not advance `index` in this case, since a new element was swapped into `active[index]`.)
+Read barriers naturally provide opportunities to acquire dependencies that are lagging behind. If a worker executes a dependency previously scheduled to another worker, the new worker enqueues it in its own inactive buffer upon successful suspension. The original worker eventually encounters the old entry, observes that the module is already handled or owned, and discards its copy.
 
-This filtering is correct because module correctness does not depend on active-buffer order.
+In this way, modules migrate between workers without explicit work transfers or shared ready queues. An acquired module is not preempted or taken from its current owner; migration occurs when another worker successfully claims an available module.
 
-No-progress detection:
+Because inactive is populated in completion order, related modules tend to accumulate on the same worker in dependency-first order. Once that ordering is established, many read barriers are merely successful atomic loads and comparisons. Workers that fall behind tend to lose available work to faster workers, which retain that work for later passes.
 
-* If the worker completes a full sweep of the rescheduled region (the loop terminates) without removing any entries, then every rescheduled attempt remained blocked and the worker has made no progress.
-
-Backoff requirements:
-
-* Upon detecting no progress, the worker must avoid repeatedly re-attempting the same blocked module(s) in a tight loop.
-* The worker should perform one or more **fallback actions** before continuing, such as:
-  * attempting to find other work by scanning the global module table (implementation-defined) and attempting to run eligible modules using the current `worker_cycle` as the `target_cycle`,
-  * performing runtime maintenance work (for example, heap free-list coalescing / defragmentation heuristics),
-  * yielding or sleeping for a short duration, ideally with an exponential (or otherwise increasing) backoff that resets once progress is observed.
-
-After the backoff action(s), the worker should retry the rescheduled region by resetting `index = start_length`.
-
-Additionally, while in a no-progress backoff state, the worker may change the destination of blocked reschedules:
-
-* Instead of appending blocked modules to the active buffer during the initial phase, it may enqueue them into the inactive buffer so they are retried only after the next buffer swap / worker-cycle advance.
-
-The exact heuristics (how often to scan globals, how long to yield/sleep, and how to prioritize maintenance) are implementation-defined, but the runtime must ensure blocked modules cannot force unbounded tight spinning.
-
-To reduce contention at startup, the runtime may partition the initial module set across workers (for example, by giving each worker a contiguous range of module indexes to seed its active buffer). The exact distribution strategy is implementation-defined.
+The system is intended to be self-balancing, not to guarantee an optimal partition or order. Many small or medium modules with consistent workloads give the scheduler the most flexibility. Unpredictable workloads and large indivisible modules can increase contention or reduce parallelism.
 
 #### 13.2.7 Module Completion
 
-When a module reaches the end of its top-level code (falls off the end of the file), it is complete and is never scheduled again.
+When a module reaches the end of its top-level code, it must establish the same dependency completion guarantees as at a successful `tick` suspension. It is then permanently complete and is not scheduled again.
 
-Warble represents completion using a distinguished cycle counter value and a special resume block:
+The module epoch is set to the maximum even `u64` value using the appropriate release synchronization. Its resume point may be set to a terminal epilogue. Eligibility checks treat the module as handled; read barriers against it pass permanently. Published state remains available for as long as the program's module lifetime rules permit.
 
-* The module cycle counter is set to the maximum *even* `u64` value.
-* The module resume point is set to a small epilogue block that **decrements** the module cycle counter (undoing a claim) and returns.
+The completion sentinel is distinguished from an ordinary epoch and must not be incremented or used as an ordinary worker scheduling target. The root's permanent completion must be coordinated with program shutdown: its sentinel cannot be used as an unlimited publication watermark while other modules continue normal cycles. The detailed shutdown protocol is unsettled.
 
-This makes module completion idempotent and safe:
+#### 13.2.8 Safety and Progress of Normal Scheduling
 
-* Eligibility checks treat the module as already handled because its cycle count is far ahead and *even*.
-* If a worker erroneously claims a completed module, its compare-exchange makes the cycle counter *odd* (to the maximum `u64`). The resume-point epilogue immediately decrements it back to the maximum *even* value and returns without rescheduling.
+The ordinary scheduling model relies on the following invariants:
 
-#### 13.2.8 Deadlock and Livelock Freedom
+* Each module is exclusively owned by at most one worker.
+* A blocked attempt releases its claim without advancing its completed epoch.
+* A module cannot complete a cycle before all normal dependencies have completed that cycle.
+* A reader cannot access a dependency's mutable publication until the dependency has completed the reader's cycle.
+* A writer cannot change externally observable state for a new cycle until the root has completed the preceding cycle.
 
-Given the static guarantee that the normal import graph is a DAG (no true circular dependencies), the scheduling system is provably free of both deadlock and livelock.
+Together these rules protect the state of the current publication from later writes, even if its owner has already started executing ahead. For a reader in cycle `n`, its dependency has completed cycle `n`. A write for cycle `n + 1` requires completion of cycle `n` by the root, which in turn requires completion by the reader. An active or interrupted reader has not completed its cycle, so it cannot race with that later write.
 
-##### Structural setup
+This reasoning requires the root to cover all participating modules and all normal dependency edges to be enforced at completion. It also requires the compiler to account for indirect accesses and the lifetimes of borrowed state.
 
-Assign each module a **topological depth** in the import DAG: leaf modules (no dependencies) have depth 0; a module's depth is one greater than the maximum depth of its dependencies. Because the graph is acyclic, this depth is well-defined and finite for every module.
+Progress for a finite normal DAG follows the same ordering. Consider the earliest cycle that the root has not completed. The root has completed the preceding cycle, so write barriers for the unfinished cycle are passable. Leaf modules can finish their work for that cycle; their dependents can then pass read and completion barriers, and so on until the root can finish. Work running ahead may block temporarily without preventing eligible work for the earlier cycle from running.
 
-The two ways a module can block are:
-
-* **Read barrier** — Module B (depth D) is waiting for dependency A (depth < D) to complete. Before blocking, B releases its claim (B becomes even) and the worker tries to run A.
-* **Write barrier** — Module A (depth D) is waiting for dependent B (depth > D) to stop being in-progress. Before blocking, A releases its claim (A becomes even).
-
-In both cases the key invariant holds: **a blocked module is always even — it is never in-progress while waiting**.
-
-##### Deadlock freedom
-
-Deadlock requires a cycle: M₁ waits for M₂, M₂ waits for M₃, …, Mₖ waits for M₁, with every module stuck.
-
-* A read barrier on Mᵢ → Mⱼ requires Mⱼ to be a **dependency** of Mᵢ (strictly lower depth).
-* A write barrier on Mᵢ → Mⱼ requires Mⱼ to be a **dependent** of Mᵢ (strictly higher depth).
-
-Any cycle in the wait graph would have to include at least one edge going up (write barrier) and at least one edge going down (read barrier). Consider the critical crossing: A (depth D) is blocked by a write barrier because B (depth > D) is odd (in-progress). For this to be part of a deadlock cycle, B must simultaneously be waiting for A in some way — but if B is waiting for A, B hit a read barrier and already released its claim, making B **even**. An even B does not trigger A's write barrier. The conflict is self-resolving: the act of B releasing its claim to pursue its read barrier simultaneously unblocks A's write barrier.
-
-More formally: for a deadlock cycle to exist, some module in the cycle would have to be simultaneously **odd** (blocking another's write barrier) and **even** (waiting at a barrier of its own). That is a contradiction.
-
-##### Livelock freedom
-
-Livelock would require modules to cycle through claim and release indefinitely without any module completing. The argument proceeds by induction on topological depth.
-
-**Base case (depth 0):** A depth-0 module has no dependencies, so it has no read barriers. It runs to completion unconditionally. No module can hold a blocking write barrier against it for more than a bounded number of retries, because its dependents (depth 1+) can also always release their claims.
-
-**Inductive step (depth D):** Assume every module at depth < D eventually completes within the current scheduling pass.
-
-A module A at depth D has read barriers only on depth < D dependencies, all of which complete by the inductive hypothesis. So A's read barriers pass in finite time.
-
-A may have write barriers on dependents (depth > D). That dependent B is initially in-progress (odd). Within a finite number of executed instructions, B either:
-
-1. **Completes** — B's cycle advances to the completion sentinel. A's write barrier passes permanently on retry.
-2. **Hits its own barriers and releases** — B becomes even (not in-progress). This immediately unblocks A's write barrier. A resumes, and its read barriers on depth < D modules have already passed (by hypothesis), so A completes. Once A is complete, B's read barrier on A passes, and B can complete.
-
-In either case, A completes in finite time. By induction, all modules at all depths complete.
-
-##### Role of deferred imports
-
-`import deferred` is exempt from same-cycle ordering: it reads the dependency's previous committed cycle and is therefore never part of the same-cycle barrier graph. Deferred reads cannot form a wait cycle with normal read barriers, and the circular graph structure they allow is resolved across cycles rather than within a single scheduling pass. This means the presence of deferred imports does not invalidate either argument above.
+This is a progress argument for the normal barrier model, assuming finite work in each region, fair scheduling of eligible modules, and a lead limit that permits the earliest unfinished cycle. It does not establish unconditional deadlock or livelock freedom for arbitrary user code, external waits, asynchronous tasks, or circular imports.
 
 #### 13.2.9 Cycle History and Pool Health Monitoring
 
-The runtime maintains a global **cycle history buffer**: a fixed-size circular buffer of timestamps, one entry per completed scheduling pass.
+Worker cycle counters and recent timestamps provide lightweight diagnostics about the progress of the thread pool. Local scheduling-pass advancement is a useful diagnostic, but does not establish global completion.
 
-At the start of each scheduling pass, each worker compares its own worker cycle counter to a global atomic **fastest cycle counter**. If the worker is ahead, it attempts to advance the fastest cycle counter to match (a single CAS; most threads will not attempt this). The thread that successfully advances the fastest cycle counter is responsible for recording the current timestamp into the next slot of the cycle history buffer.
+The root's completed epoch establishes actual program-wide cycle progress. A fixed-size circular history of completion timestamps can record global cycle durations and support monitoring, profiling, and throttling decisions. Timestamp publication and concurrent inspection of this history must be synchronized appropriately. The precise sampling and storage mechanism is implementation-defined.
 
-This keeps the write rate to the buffer at exactly one entry per cycle, originating only from the leading thread, with no contention on the buffer itself.
+If workers repeatedly fail to make progress, the runtime can use the history and worker diagnostics to determine whether further waiting is likely to help. Timing heuristics (including a conservative cold-start timeout) can inform stall detection, but do not prove that a program is deadlocked. The buffer length and diagnostic thresholds are implementation-defined.
 
-The buffer provides a rolling history of how long each cycle took. Because all entries are written by a single thread at a time, no synchronization is required on the buffer beyond the CAS that determines the writer.
+#### 13.2.10 Circular Dependencies and Dynamic Loading (Unsettled)
 
-**Uses of the cycle history:**
+An intended extension is to permit feedback between modules across cycles. In particular, an import that only becomes usable after an initial successful suspension may be a candidate for deferred ordering. The compiler could infer this from the import's execution region instead of requiring an explicit modifier.
 
-* **Stall detection.** If all workers are simultaneously in the no-progress backoff state (§13.2.6) and the elapsed time since the last recorded cycle greatly exceeds historical norms, the pool can declare itself stalled. The cycle history enables a relative threshold rather than a fixed one: a program that has been averaging 3 seconds per cycle should not be declared stalled at 5 seconds, but a program averaging 10ms should. A practical approach is to compute the mean and spread of recent cycle durations and trigger only when the current gap is a significant outlier (e.g., exceeds `mean + k * spread` for some multiplier `k`).
+Such an import cannot simply use the normal same-cycle read and completion requirements in both directions: that would create a circular wait. Nor is observing only that the other module is inactive sufficient to guarantee that its state remains unmodified for the duration of the read. The ordering, publication, and lifetime guarantees for deferred dependencies still need to be established. No implicit snapshot is assumed by the normal scheduler.
 
-* **Cold-start fallback.** Until the buffer contains enough entries to compute a meaningful spread, stall detection falls back to a conservative fixed timeout.
-
-* **Throttle calibration.** A module that wants to limit its own execution rate (§13.2.6) can read recent cycle durations to make informed decisions — for example, skipping a cycle if it ran less than N milliseconds ago.
-
-* **Runtime diagnostics and profiling.** The buffer provides a lightweight built-in history of scheduling throughput, useful for developer tooling, performance dashboards, and detecting gradual slowdowns over time.
-
-The buffer length is implementation-defined. A length sufficient to cover several seconds of history at typical cycle rates is recommended.
+Packages and modules loaded or unloaded at runtime also require extending the root-completion invariant to a changing set of participating modules. The runtime must coordinate when such modules begin participating, when their state is visible, and when their storage and code can be released. The exact mechanism for adding and removing dependency edges and preserving cycle boundaries is unsettled. The normal static graph rules above should not be assumed to solve this automatically.
 
 ### 13.3 Atomic Operations
 
@@ -5188,7 +5030,7 @@ Warble emphasizes minimalism; most language functionality is implemented as iden
 * **`while`** — Begins a loop construct based on a boolean condition.
 * **`do`** — Introduces a scoped block.
 * **`repeat`** — Begins a loop, which can optionally end with a `while (condition)` portion.
-* **`tick`** — Begins a module-context tick loop (only legal outside function bodies). Each iteration ends with an implicit suspension point.
+* **`tick`** — Begins a module-level tick loop. Each iteration begins with an implicit suspension point before the body executes.
 * **`assert`** — Unary prefix operator that requires its operand to be true and reports an assertion failure otherwise.
 * **`await`** — Unary prefix operator that suspends the current thread while a promise is `unresolved`, repeatedly returning to the work queue between checks. Futures transparently forward `await` to their underlying promise.
 * **`expect`** — Unary prefix operator that removes a union's fail arms when passing, or propagates failure via an implicit `return fail`.
@@ -5215,7 +5057,7 @@ Warble emphasizes minimalism; most language functionality is implemented as iden
 #### Module and Imports
 
 * **`import`** — Imports a module or MIME-qualified resource. `delegate` asserts delegable standard-library access; `protected` and `public` make the imported binding visible beyond the current module.
-* **`deferred`** — Marks a module import as deferred, allowing cyclic dependencies with prior-cycle visibility.
+* **`deferred`** — Reserved for possible deferred module imports; the eventual syntax and ordering rules are unsettled (§13.2.10).
 * **`delegate`** — Marks a standard-library import as delegable, asserting that every permission list permits delegation of the imported module.
 * **`register`** — Declares a `Package` binding for the root package of a `.wblp` URL artifact. It accepts normal declaration visibility modifiers and may include an `is` package-hash assertion and a `with` permission list.
 * **`with`** — Used in a `register` statement to create a standard-library permission list for the registered package; entries preserve their imported delegation status.
