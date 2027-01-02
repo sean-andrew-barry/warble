@@ -514,13 +514,15 @@ let add: MyFunc = ((a, b)) { return a + b; };  // annotation requires explicit `
 
 A parameter declaration is the single declaration delimited by `()` in a full function literal, or written without outer delimiters before `=>` in an arrow function literal. It does not require a leading `let` or a modifier keyword.
 
-The parameter can be a plain declaration or an explicit destructuring pattern. A pattern may include a rest declaration that gathers the remaining elements or properties into a value of the same structured kind. A function always receives one whole argument (§4.1.11, §6.2).
+The parameter can be a plain declaration or an explicit destructuring pattern. Parameter bindings are lexical declarations within the function's context, not properties of an object namespace. Their names are established in declaration order and earlier bindings may be used by later declarations' default initializers. A pattern may include a rest declaration that gathers the remaining elements or properties into a value of the same structured kind. A function always receives one whole argument (§4.1.11, §6.2).
 
 #### 3.1.3 Property Declaration Mode
 
 Property declarations appear inside object literals. Because the compiler already expects declarations there, properties do not require a leading `let` or a modifier keyword.
 
-Property declaration mode forbids destructuring. Using `let` inside an object literal switches that declaration into statement declaration mode (and enables destructuring).
+Property declaration mode forbids destructuring. Using `let` inside an object literal switches that declaration into statement declaration mode (and enables destructuring), but the resulting bindings are still properties of the object.
+
+Properties introduce names into the object's namespace, not into the surrounding lexical scope. A bare identifier on the right-hand side is resolved using normal lexical lookup; a property of the object under construction is accessed explicitly through `this`. Consequently, `{ value }` is exactly shorthand for `{ value = value }`, without any exception to early name binding (§3.1.7, §4.1.9).
 
 Property declarations support shorthand, plus shorthand-prefix operators:
 
@@ -528,7 +530,7 @@ Property declarations support shorthand, plus shorthand-prefix operators:
 
 #### 3.1.4 Capture Declaration Mode
 
-Capture lists are a comma-separated list of capture declarations. The full set of capture rules is still being refined.
+Capture lists are a comma-separated list of declarations for properties of a compiler-defined capture environment. Like object properties, their names do not enter the surrounding lexical scope. Unlike object literals, the capture environment does not introduce a `this` topic and cannot be accessed while its captures are initialized. Each capture initializer is evaluated in the surrounding context, without access to the other captures being constructed. Captured bindings become accessible through the function's invisible context reference when the function is invoked (§4.1.11).
 
 #### 3.1.5 Constructor Annotations
 
@@ -618,9 +620,9 @@ This is why `const` behaves as a deep wall while the default tier behaves as per
 
 #### 3.1.7 Early Name Binding and Shadowing
 
-Declarations establish their names as soon as the name is parsed, before processing the declaration's annotation, initializer, or other expressions associated with the declaration. Name visibility and value initialization are separate concerns.
+Declarations establish their names as soon as the name is parsed, before processing the declaration's annotation, initializer, or other expressions associated with the declaration. Name visibility and value initialization are separate concerns. A name is established in the namespace or lexical scope to which its declaration belongs; this does not make an object property a lexical binding.
 
-Warble does not hoist declarations. A declaration cannot normally be found by lexical lookup before its name has been introduced. Once introduced, however, the name is already visible within the remainder of its own declaration.
+Warble does not hoist declarations. A lexical declaration cannot normally be found by lexical lookup before its name has been introduced. Once introduced, its name is already visible within the remainder of its own declaration. Object and capture declarations instead establish names in their respective object namespaces, as described below.
 
 This allows functions to refer to themselves by their ordinary declaration name:
 
@@ -678,11 +680,24 @@ Another option is to give the transformations different names or compose them th
 
 Overload resolution remains based on shadowing: when a callable has several compatible definitions, lookup follows the applicable reverse-order overload rules (§6.4). An unresolved initializer is not itself grounds for treating the newly declared name as an incompatible overload and bypassing initialization checks.
 
-##### Shorthand declarations
+##### Property, Capture, and Parameter Names
 
-Shorthand properties and captures intentionally take an existing value as their source, as in `{ value }` or `[value]`. Their generated initializer must refer to that source, rather than to the new declaration. This is part of the shorthand's meaning, not a general rule permitting explicit self-referential initializers. Where source and destination names would otherwise participate in the same lookup, the compiler must identify the shorthand's source independently of the name it creates.
+Early name binding does not create ambiguity in shorthand properties or captures because those declarations introduce names into object namespaces, not into the surrounding lexical scope. The shorthand uses precisely the same name-resolution rules as its expanded form:
 
-The precise name-resolution details of more complex destructuring declarations and explicit capture initializers are still subject to refinement.
+```warble
+let value = 42;
+let obj = { value };            // Equivalent to { value = value }
+let explicit = { value = value };
+let fn = [value](()) { return value; }; // Equivalent to [value = value](()) { ... }
+```
+
+In an object's initializer, `value` is an ordinary lexical lookup, whereas `this.value` is a lookup in the object under construction. The name of a new property can be established before its initializer without causing the ordinary lexical lookup to resolve to the new property. Reading the property's own uninitialized value through `this.value`, however, is not permitted.
+
+Capture declarations belong to the invisible capture environment. While constructing that environment, its properties are unavailable to capture initializers. Each initializer uses the surrounding context, even when a previous capture has the same name. Inside the invoked function, the compiler makes captured names accessible through the hidden context reference.
+
+Parameter declarations are different: their bindings enter the function's lexical scope. An earlier parameter binding can therefore be used by a later binding's default initializer (§6.2). The ordinary early-binding and initialization rules continue to apply to these lexical names.
+
+The same distinction applies to full declarations and their shorthand forms; no delayed-name modifier or special shorthand lookup rule is required.
 
 **Note on Lifetimes:** Shadowed bindings with non-overlapping lifetimes can reuse storage when the compiler proves that it is safe to do so. The presence of an earlier name does not imply that its storage remains usable.
 
@@ -709,7 +724,9 @@ do {
 print(x);       // prints 10
 ```
 
-**Name lookup** in Warble follows a straightforward rule: when you reference an identifier, Warble searches the declarations visible at that point in the current scope, then moves outward through parent scopes. Within a scope, lookup proceeds in reverse declaration order. The newly introduced name of a declaration is already included while processing its initializer (§3.1.7); later declarations are not hoisted into lexical visibility. Access to the values found by lookup is also subject to initialization and visibility rules.
+**Name lookup** in Warble follows a straightforward rule: when you reference an identifier, Warble searches the declarations visible at that point in the current lexical scope, then moves outward through parent scopes. Within a scope, lookup proceeds in reverse declaration order. The newly introduced name of a lexical declaration is already included while processing its initializer (§3.1.7); later declarations are not hoisted into lexical visibility. Access to the values found by lookup is also subject to initialization and visibility rules.
+
+Object namespaces do not participate as scopes in ordinary lexical lookup. Object properties are reached by property lookup, including `this.property` within an object. A function's capture environment is a special compiler-managed namespace whose captured names are made available to the function through its context reference, rather than through a user-visible namespace expression.
 
 If lookup finds a matching declaration whose value is explicitly `undefined`, the search stops there. The `undefined` declaration still counts as the winning shadowing declaration; it acts as an explicit "not defined here" barrier and prevents lookup from continuing to earlier declarations of the same name.
 
@@ -1296,13 +1313,13 @@ Declarations inside object literals are parsed in one of two declaration modes:
 
 * **Object mode** (default)
   * Begins with an identifier, enum literal, or string literal and does **not** use the `let` keyword.
-  * Allows shorthand declarations (`foo` creates a property initialized from the existing source named `foo`; see §3.1.7).
+  * Allows shorthand declarations (`foo` ⇢ `foo = foo`). The destination is a property name, while the initializer is a lexical lookup (§3.1.7).
   * Allows a number of prefixes to augment shorthand declarations, such as `{ @value }`, which creates a property named `value` with `@` applied to the existing source value.
   * **Forbids destructuring**—tokens such as `<a, b>` are taken as a single literal name.
 
 * **Normal mode**
   * Begins with the keyword `let`.
-  * Behaves exactly like a scope-level declaration: identifier keys only, destructuring allowed, no shorthand (omitting the RHS defaults to `undefined`).
+  * Uses statement declaration syntax: identifier keys only, destructuring allowed, no shorthand (omitting the RHS defaults to `undefined`). It still creates properties in the object's namespace rather than lexical bindings.
 
 In either mode visibility and mutability are independent. An unmarked property has default visibility within its defining module; `private`, `protected`, and `public` explicitly select other visibility categories (§3.1). Mutability is controlled separately.
 
@@ -1326,7 +1343,7 @@ let user = {
 
 ##### Internal Representation and Lookup
 
-Each declaration inside an object literal becomes a child symbol of the object, stored within its child slice. Children are listed strictly in declaration order.
+Each declaration inside an object literal becomes a child symbol of the object, stored within its child slice. Children are listed strictly in declaration order. Their property names do not introduce bare identifiers into the surrounding lexical scope, including while subsequent properties are being initialized. The object's topic (`this`) provides explicit access to already initialized properties during construction (§3.1.7).
 
 Lookups for object properties (`obj.a`) search backward through that child slice, beginning at the end, to find a symbol matching the requested name. This backward lookup allows for shadowing of properties, enabling properties defined later to override earlier ones with the same name:
 
@@ -1504,7 +1521,7 @@ let obj = {
 
 Note: Only object literals can be spread into object literals; other containers (arrays, enums, tuples) cannot, due to their lack of named properties.
 
-When a simple identifier is used in a spread shorthand, such as `{ ...obj }`, it supplies the name of the property as well as the existing source value. The result is a named transparent property, corresponding to `{ obj = ...obj }` with the source resolved as described in §3.1.7. The same shorthand naming principle applies to `{ @value }`.
+When a simple identifier is used in a spread shorthand, such as `{ ...obj }`, it supplies the name of the property as well as the existing source value. The result is a named transparent property, equivalent to `{ obj = ...obj }`: the left-hand `obj` is the new property name and the right-hand `obj` is an ordinary lexical lookup. The same principle applies to `{ @value }`, equivalent to `{ value = @value }`.
 
 ##### Enum-like Properties via Range Destructuring
 
@@ -1688,11 +1705,13 @@ The capture list (`[ ]`) allows functions to access variables from their definin
 
 The special topic keywords `this` and `that` can also be captured. This matters because a function body is a distinct compilation context; it does not automatically inherit the surrounding topic stack.
 
+The compiler models its capture environment as an object with a property for each capture declaration. Its namespace is not exposed through `this`, `that`, or a separate user-visible keyword. In particular, constructing a capture list does not push the environment onto the topic stack; any accessible surrounding topic remains the surrounding topic.
+
 The syntax inside the capture list closely resembles object literal declarations:
 
 * Comma-separated declarations.
 * Bindings are immutable unless declared with `mut`.
-* Shorthand declarations are allowed; writing `a` alone is equivalent to initializing the capture from `a` in the surrounding scope.
+* Shorthand declarations are allowed; writing `a` alone is exactly equivalent to `a = a`, where the first `a` is the capture property name and the second `a` is looked up in the surrounding context.
 * Captures can be renamed using explicit assignment: `[x = a]` captures `a` from the outer scope and names it `x` inside the function.
 
 Examples:
@@ -1710,6 +1729,20 @@ let explicit = [x, y](()) { return x + y; };
 // Renamed captures
 let renamed = [total = x](()) { return total; };
 ```
+
+Each capture is initialized in the context where the function literal is created. Its initializer cannot refer to a preceding capture through the new environment. Repeating a capture name is permitted, just as repeating a property name is permitted in an ordinary object:
+
+```warble
+let a = 1;
+let b = 2;
+
+let duplicate = [a, b, a](()) { return (a, b); };
+let example = [a = 9, b = a](()) { return (a, b); };
+
+example(); // (9, 1), not (9, 9)
+```
+
+The two `a` declarations in `duplicate` both initialize from the surrounding lexical `a`. Inside the body the captured names obey ordinary reverse-order lookup of the capture environment's properties. In `example`, the initializer of the captured `b` sees the outer `a` (1), not the newly captured `a` (9). A bare name that exists only as an earlier capture is not accessible during capture initialization. These rules apply whether a capture is written in shorthand or with an explicit initializer.
 
 ##### Explicit Copy or Borrow Capturing
 
@@ -1742,9 +1775,13 @@ let from_enum = (<T>) { return T; };
 
 The parameter does not require a leading `let`. It may be incomplete before specialization, because the argument provides the information needed to establish the parameter's type. Parameter symbols are flagged as `Parameter`.
 
+Destructured parameter bindings are lexical declarations established in the function's context, rather than properties of the capture environment. Their values are initialized during invocation. A later default initializer may use a previously initialized binding within the pattern (§6.2).
+
 ##### Context Reference
 
-Every function has an invisible **context reference** that the function uses to access its captured state. This is part of the implementation's calling convention, not another explicit argument to the source-language binary call operator. It is either immutable or mutable.
+Every function has an invisible **context reference** that the function uses to access its captured state. The reference targets the capture environment object created when the function literal was evaluated. This is part of the implementation's calling convention, not another explicit argument to the source-language binary call operator. It is either immutable or mutable.
+
+Conceptually, reading a captured identifier `value` in the invoked function behaves like looking up `value` in the capture environment through this reference. The environment has no user-visible name; its hidden reference is supplied by the call and does not exist as an accessible lookup target during capture initialization.
 
 The context always exists conceptually, even when the function captures nothing. In the captureless case the compiler may optimize away its storage entirely.
 
@@ -3130,7 +3167,7 @@ Every call also supplies the callee's invisible context reference (§4.1.11). Th
 
 If a function requires mutable context, an immutable call is a compile-time error. The caller must explicitly acknowledge the side effect by calling through a mutable borrow.
 
-### 6.2 Explicit Parameter Patterns and Rest
+### 6.2 Explicit Parameter Patterns, Defaults, and Rest
 
 A function has one declaration for its parameter. A plain declaration binds the entire incoming value. A destructuring declaration explicitly selects the form of that value and binds its elements or properties.
 
@@ -3170,9 +3207,9 @@ byEnum<MyType>;                     // valid
 byEmpty();                         // valid
 ```
 
-The parameters can be annotated and patterns may be nested. Each binding is initialized from the corresponding element or property, applying any annotation or permitted declaration modifiers.
+Parameter bindings can be annotated and patterns may be nested. Each binding is initialized from the corresponding element or property (or an applicable default initializer), applying any annotation or permitted declaration modifiers.
 
-Indexed parameter patterns map elements by position and require the stated number of elements, unless a rest pattern accepts the remainder. Object parameter patterns map properties by name, independent of ordering, and may ignore additional properties. Rest patterns may collect those properties. A mismatch in kind, required element count, required property, or declaration constraint makes the overload ineligible.
+Indexed parameter patterns map elements by position. All required elements must be present; default-initialized bindings can account for omitted elements, and a rest pattern can accept additional elements. Object parameter patterns map properties by name, independent of ordering, and may ignore additional properties. Rest patterns may collect those properties. A mismatch in kind, required element count, required property, or declaration constraint makes the overload ineligible.
 
 The four destructuring kinds are deliberately distinguished, so the two overloads below can coexist:
 
@@ -3183,6 +3220,30 @@ let func = ([value]) { /* array overload */ };
 func(1);         // tuple overload
 func[1];         // array overload
 ```
+
+#### Default Initializers
+
+A binding in a parameter destructuring pattern may specify a default initializer with `=`. It supplies a value if the corresponding argument element is omitted. This does not make the entire function call optional or change the rule that the call always has one whole argument.
+
+Parameter bindings are established and initialized in declaration order during invocation, so a later default expression can refer to an earlier initialized parameter binding. For example:
+
+```warble
+let fn = ((a, b = a)) {
+  return (a, b);
+};
+
+fn(3);       // (3, 3): b is initialized from a
+fn(3, 4);    // (3, 4): b is initialized from the supplied element
+// fn();     // error: required element a is absent
+```
+
+The arrow form follows the same rules:
+
+```warble
+let fn = (a, b = a) => (a, b);
+```
+
+The two declarations of `a` and `b` are bindings produced from the single tuple argument, not separate arguments. A default expression is evaluated when its value is needed, in the function's parameter-initialization context. It cannot use a later, not-yet-visible binding or read its own uninitialized value. The exact treatment of an explicitly supplied `undefined` and defaults for the other structured pattern kinds remains to be specified.
 
 #### Rest Declarations
 
@@ -3223,7 +3284,7 @@ For function values, the access path to the callee also determines the capabilit
 
 The compiler resolves a call using its one argument and the available definitions of the callable. It searches from the most recent definition backwards according to Warble's ordinary shadowing and overload rules (§3.1, §4.1.9). It selects a compatible definition whose parameter declaration can be initialized from the argument.
 
-A simple parameter declaration considers the argument as a whole. A destructuring declaration considers the argument against the specified structured pattern and its constituent declarations. Neither has special priority over the other: they are alternative overload signatures subject to the ordinary lookup order.
+A simple parameter declaration considers the argument as a whole. A destructuring declaration considers the argument against the specified structured pattern and its constituent declarations, including whether an omitted element can be supplied by a default initializer. Neither has special priority over the other: they are alternative overload signatures subject to the ordinary lookup order.
 
 ```warble
 let process = (value) { /* general fallback for any value */ };
