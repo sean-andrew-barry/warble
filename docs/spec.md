@@ -55,8 +55,8 @@ print(object.name); // prints "Aura"
 Warble's functions are intuitive and powerful:
 
 ```warble
-let multiplier = (factor) {
-  return [factor](x) => x * factor;
+let multiplier = ((factor)) {
+  return [factor]((x)) { return x * factor; };
 };
 
 let double = multiplier(2);
@@ -68,7 +68,7 @@ Functions can implicitly capture context:
 
 ```warble
 let factor = 5;
-let multiplyByFactor = (x) { return x * factor; };
+let multiplyByFactor = ((x)) { return x * factor; };
 
 print(multiplyByFactor(3)); // prints 15
 ```
@@ -91,11 +91,12 @@ process{ x = 10, y = 20 };              // object shorthand
 vector<i32>;                            // enum shorthand
 ```
 
-The shorthand form always destructures the literal into parameters. The pipeline form first tries to pass the argument as a whole value:
+Both call forms always pass one whole argument, and the function's parameter declaration decides whether to destructure it:
 
 ```warble
-func(1, 2);        // always destructures — matches two-parameter overload
-(1, 2) -> func;    // first checks for an overload accepting a 2-tuple
+let func = ((a, b)) { return a + b; };
+func(1, 2);        // passes the tuple (1, 2)
+(1, 2) -> func;    // exactly equivalent
 ```
 
 ---
@@ -288,7 +289,7 @@ Literals represent fixed values directly embedded in Warble source code. They fo
   * Tuples: `(1, "Warble", true)`
   * Objects: `{ x = 1, y = 2 }`
   * Template strings: `"Value: {x}"`
-  * Functions: `[capture](param) => expression`
+  * Functions: `[capture](parameter) { statements }` or `parameter => expression`
   * Ranges: `0..10`
 
 Complete details on each literal type, including their syntax and semantics, can be found in **§4 Types**.
@@ -338,8 +339,8 @@ Warble uses **explicit semicolons** to mark the end of most statements, but the 
 // 1. Declarations & expressions – semicolon required
 let count = 0;
 count += 1;
-let fn = () { return count; };      // function literal is an expression ⇒ needs ;
-let fn2(x) { return x * 2; };       // callable literal shorthand form ⇒ still needs ;
+let fn = (()) { return count; };      // function literal is an expression ⇒ needs ;
+let fn2((x)) { return x * 2; };       // callable literal shorthand form ⇒ still needs ;
 
 import fs from "filesystem" in compiler;
 register pkg from "../pkg";
@@ -479,8 +480,8 @@ When a declaration has no constructor annotation and the initializer is a **call
 
 ```warble
 let double(x) => x * 2;                        // equivalent to: let double = (x) => x * 2;
-let add(a, b) { return a + b; };               // equivalent to: let add = (a, b) { return a + b; };
-let greet[name](msg) { print(name, msg); };    // equivalent to: let greet = [name](msg) { print(name, msg); };
+let add((a, b)) { return a + b; };             // equivalent to: let add = ((a, b)) { return a + b; };
+let greet[name]((msg)) { print(name, msg); };  // equivalent to: let greet = [name]((msg)) { print(name, msg); };
 ```
 
 This shorthand applies to any callable literal kind—tuples `()`, arrays `[]`, enums `<>`, strings, characters, and numerics—but it is most naturally used with function literals.
@@ -490,14 +491,14 @@ The declaration still requires a trailing semicolon, just like any other declara
 This shorthand is **not** available when a constructor annotation is present. The annotation syntax requires an explicit `=`:
 
 ```warble
-let add: MyFunc = (a, b) { return a + b; };  // annotation requires explicit `=`
+let add: MyFunc = ((a, b)) { return a + b; };  // annotation requires explicit `=`
 ```
 
 #### 3.1.2 Parameter Declaration Mode
 
-Parameter declarations appear inside function parameter lists. Because the compiler already expects declarations there, parameters do not require a leading `let` or a modifier keyword.
+A parameter declaration is the single declaration delimited by `()` in a full function literal, or written without outer delimiters before `=>` in an arrow function literal. It does not require a leading `let` or a modifier keyword.
 
-Parameter declarations support destructuring, and may include a rest parameter that gathers the remaining arguments into a tuple.
+The parameter can be a plain declaration or an explicit destructuring pattern. A pattern may include a rest declaration that gathers the remaining elements or properties into a value of the same structured kind. A function always receives one whole argument (§4.1.11, §6.2).
 
 #### 3.1.3 Property Declaration Mode
 
@@ -545,7 +546,7 @@ const p: Point = { x = 1, y = 2 };
 // NOT as:         Point({ x = 1, y = 2 })
 ```
 
-Using the pipeline operator means the two-phase resolution rules (§6.4) apply normally. In the example above, phase 1 checks for a `Point` overload that accepts the object as a whole value. If none is found, phase 2 destructures the object and looks for a `Point` overload with parameters named `x` and `y`. Had the compiler used the shorthand form `Point({...})` instead, phase 1 would be skipped and the object would always be passed as a single argument—a meaningfully different call.
+The same overload-resolution rules (§6.4) apply to both the pipeline form and the equivalent shorthand `Point{ x = 1, y = 2 }`. The spelling `Point({ x = 1, y = 2 })` is different: its argument is a tuple containing the object. The compiler does not unpack that tuple automatically. A constructor may declare an object destructuring pattern to bind `x` and `y` from the object argument.
 
 ##### The Annotation Is an Expression, Not a Type
 
@@ -1138,7 +1139,7 @@ In expression syntax, parentheses denote a **tuple literal**.
 
 Unlike many languages, Warble does not require a trailing comma for single-element tuples: both `()` and `(a)` are tuples.
 
-When parentheses appear in an expression, the parser first attempts to interpret them as a function literal's parameter list. If the parenthesized list is followed by a function body (`{ ... }`) or an arrow marker (`=>`), it is a parameter list; otherwise it is a tuple literal.
+In a full function literal, the outer parentheses delimit one parameter declaration. A nested pair may be a tuple destructuring pattern. In an arrow function literal there are no outer parameter delimiters, so parentheses in its header constitute a tuple destructuring pattern. For example, `((a, b)) { ... }` and `(a, b) => expression` both accept a two-element tuple. The tokenizer/parser recognizes function literal headers from the body or arrow syntax; parentheses in an ordinary expression otherwise construct a tuple.
 
 ##### Spreading into Tuples
 
@@ -1170,7 +1171,7 @@ This restriction prevents confusion by keeping automatic conversions intuitive: 
 * Defined using parentheses in expression syntax: `( ... )`.
 * `()` and `(a)` are tuples (no trailing comma requirement).
 * In statement forms like `if ( ... )`, parentheses are structural delimiters, not tuple constructors.
-* Parenthesized lists are parsed as function parameters only when immediately followed by `{ ... }` or `=>`.
+* In a full function header, the outer parentheses delimit exactly one parameter declaration; in an arrow header, parentheses are an explicit tuple destructuring pattern.
 * Supports mixed element types with no uniformity constraints.
 * Allow spreading arrays, enums, and strings into tuples.
 * Do not allow spreading tuples into stricter containers like arrays or enums.
@@ -1211,7 +1212,7 @@ let user = {
   mut age = 32,            // mutable
   private email = "...",  // visibility modifier
 
-  <MyTag> = (){}, // object-mode enum key
+  <MyTag> = (()){}, // object-mode enum key
   "label" = "OK", // object-mode string key
 
   let counter = 0,         // normal-mode
@@ -1252,8 +1253,8 @@ This mechanism also supports function overloads, allowing multiple functions wit
 
 ```warble
 let mathOps = {
-  add = (a, b){ return a + b; },
-  add = (a, b, c){ return a + b + c; }, // overloads previous `add`
+  add = ((a, b)){ return a + b; },
+  add = ((a, b, c)){ return a + b + c; }, // overloads previous `add`
 };
 ```
 
@@ -1416,59 +1417,72 @@ for value in (1..6) {
 
 #### 4.1.11 Function
 
-Function literals in Warble represent first-class functions defined directly as values, inspired primarily by C++ lambda syntax. Unlike traditional function definitions found in many languages, Warble treats all functions as literals, allowing flexibility in capturing context, declaring parameters, and defining behavior.
+Function literals in Warble represent first-class functions defined directly as values, inspired in part by C++ lambda syntax. Every function accepts exactly one explicit parameter and produces a result. A function can accept a structured value and destructure it into bindings, but those bindings do not constitute separate arguments in the calling convention.
 
 ##### Syntax Overview
 
-Function literals have three main parts, closely mirroring C++ lambdas:
+A full function literal has three parts:
 
-* **Capture list**: Defined with square brackets (`[ ]`). *(Optional)*
-* **Parameter list**: Defined with parentheses (`( )`). *(Optional, but at least one of captures or parameters is required)*
-* **Context qualifier and body**: A block-bodied function may optionally place `mut` or `const` immediately before its curly-braced body (`mut { ... }`, `const { ... }`, or just `{ ... }`). *(The body is required, except in shorthand arrow syntax.)*
+* **Capture list**: An optional comma-separated list of capture declarations delimited by square brackets (`[ ]`).
+* **Parameter declaration**: Exactly one parameter declaration delimited by parentheses (`( )`). The declaration can itself be a destructuring pattern.
+* **Context qualifiers and body**: Optional function modifiers before the curly-braced statement body (`{ ... }`).
 
-TODO: Arrow functions can have a header as well.
-
-Examples:
+The capture list, when present, must precede the parameter. The parameter declaration is always present, even if its value is unused. For example:
 
 ```warble
-// Full syntax with captures and parameters
-let add = [x](y) { return x + y; };
+// Explicit capture list; destructure a one-element tuple.
+let x = 10;
+let add = [x]((y)) { return x + y; };
+let result = add(2);
 
-// Captures omitted (implicit capture)
+// No explicit capture list; destructure a two-element tuple.
+let multiply = ((a, b)) { return a * b; };
+let product = multiply(3, 4);
+
+// Accept a single value directly.
 let square = (x) { return x * x; };
+let squared = 5 -> square;
 
-// Parameters omitted (captures required)
-let printX = [x] { print(x); };
+// Accept specifically an empty tuple.
+let printX = [x](()) { print(x); };
+printX();
+
+// Accept any argument, but do not use it.
+let ignore = (_) { return 42; };
 ```
 
-If both captures and parameters are present, captures must come first. If neither are specified, the function literal would be indistinguishable from an object literal, thus one of them must always be present.
+The outer parentheses of a full function literal delimit its parameter declaration. The inner parentheses in `((a, b))` are tuple destructuring, not another parameter list. In particular, `(x) { ... }` accepts a whole argument, while `((x)) { ... }` explicitly destructures a one-element tuple. `(()) { ... }` accepts the empty tuple, and `(_) { ... }` accepts an arbitrary argument without requiring a particular structured literal kind.
+
+There is no zero-parameter function literal: an empty parameter delimiter `() { ... }` is not a complete parameter declaration. Even `fn()` supplies an argument, namely the empty tuple.
+
+Omitting the capture list enables automatic capturing. Writing the empty capture list `[]` opts out of automatic capturing. Neither form changes the requirement to declare a parameter.
 
 ##### Generic Functions
 
 Warble does not have a distinct "template list" syntax for function literals.
 
-All functions are generic by default. A plain parameter list such as `(x, y)` is already enough to define a function that can be specialized based on how it is called. Each call-site determines a specialization.
+All functions are generic by default. A parameter declaration such as `x` or a tuple destructuring pattern such as `(x, y)` is sufficient to define a function that can be specialized based on the argument it receives.
 
 ```warble
-let multiply = (x, y) {
+let multiply = ((x, y)) {
   return x * y;
 };
 
-let a = multiply(3i32, 4i32); // specialization: multiply(i32, i32)
-let b = multiply(1.5, 2.0);   // specialization: multiply(f64, f64)
+let a = multiply(3i32, 4i32); // specialization for a tuple of i32 values
+let b = multiply(1.5, 2.0);   // specialization for a tuple of floating-point values
 ```
 
-This means there is no extra syntax required to opt into generic behavior. An annotation may still be written when you want to constrain a parameter, but unannotated parameters are already open-ended and specialize from the arguments they receive.
+An annotation may constrain the parameter or an individual declaration within its destructuring pattern. Unannotated declarations can specialize from the value they receive.
 
 ##### Template-like Patterns via Enum Destructuring
 
-When you want to pass symbols (such as types) explicitly—especially when there are no runtime values from which the compiler could infer them—the typical pattern is to accept an enum literal argument and destructure it.
+When you want to pass symbols (such as types) explicitly, especially when there are no runtime values from which the compiler could infer them, accept an enum literal argument and destructure it.
 
-This lets you create template-like APIs using normal function calls.
+This enables template-like APIs using ordinary function calls.
 
 ```warble
 let vector = (<T>) {
-  // Return a function which captures the symbol `T`, and returns an object literal instance.
+  // Return a function that implicitly captures T and accepts an empty tuple.
   return () => {
     elements = [],      // placeholder for heap-managed storage
     element_type = T,
@@ -1484,20 +1498,22 @@ let ints2 = temp();
 
 In this example, `vector<i32>()` is two callable literal shorthand calls (see §5.4):
 
-1. `vector<i32>` — the enum literal `<i32>` is placed adjacent to `vector`, destructuring its single element into the parameter `T`.
-2. `()` — the empty tuple literal is placed adjacent to the returned function, destructuring into zero parameters.
+1. `vector<i32>` — the enum literal `<i32>` is passed as a whole and the parameter pattern `<T>` destructures its single element.
+2. `()` — the empty tuple is passed as a whole to the returned function, matching its empty tuple pattern.
+
+The arrow form in this example requires no outer parameter delimiters; `() => expression` directly declares an empty tuple pattern.
 
 ##### Capture List
 
-The capture list (`[ ]`) allows functions to access variables from their defining scope. Captures are optional. If omitted entirely, the function implicitly captures referenced external variables. To prevent implicit capturing, provide an explicit empty capture list (`[]`).
+The capture list (`[ ]`) allows functions to access variables from their defining scope. Captures are optional in a full function literal. If omitted entirely, the function implicitly captures referenced external variables. To prevent implicit capturing, provide an explicit empty capture list (`[]`). Arrow function literals always use implicit capturing.
 
 The special topic keywords `this` and `that` can also be captured. This matters because a function body is a distinct compilation context; it does not automatically inherit the surrounding topic stack.
 
-The syntax inside capture list closely resembles object literal declarations:
+The syntax inside the capture list closely resembles object literal declarations:
 
 * Comma-separated declarations.
 * Bindings are immutable unless declared with `mut`.
-* Short-hand declarations allowed; writing `a` alone is equivalent to writing `let a = a;`. Because captures are always declarations, the `let` keyword may be omitted.
+* Shorthand declarations are allowed; writing `a` alone is equivalent to initializing the capture from `a` in the surrounding scope.
 * Captures can be renamed using explicit assignment: `[x = a]` captures `a` from the outer scope and names it `x` inside the function.
 
 Examples:
@@ -1507,20 +1523,18 @@ let x = 10;
 let y = 20;
 
 // Implicit captures (automatically captures x)
-let implicit = () { return x; };
+let implicit = (()) { return x; };
 
 // Explicit captures (no implicit capturing)
-let explicit = [x, y] { return x + y; };
+let explicit = [x, y](()) { return x + y; };
 
 // Renamed captures
-let renamed = [total = x] { return total; };
+let renamed = [total = x](()) { return total; };
 ```
 
 ##### Explicit Copy or Borrow Capturing
 
-By default, the compiler intelligently decides whether captures should occur by copy or by borrow. This decision is guided by the same logic used in function calls.
-
-To explicitly force one behavior or the other, you can prefix captures with special unary prefix operators:
+By default, the compiler intelligently decides whether captures should occur by copy or by borrow. To explicitly force one behavior or the other, you can prefix captures with special unary prefix operators:
 
 * `&a`: explicitly capture by borrow.
 * `@a`: explicitly capture by copy.
@@ -1528,48 +1542,41 @@ To explicitly force one behavior or the other, you can prefix captures with spec
 Examples:
 
 ```warble
-let byRef = [&x] { /* x captured by borrow */ };
-let byCopy = [@x] { /* x captured by copy */ };
+let byRef = [&x](()) { /* x captured by borrow */ };
+let byCopy = [@x](()) { /* x captured by copy */ };
 ```
 
 Symbols generated from capturing are flagged as `Captured`.
 
-##### Parameters
+##### Parameter
 
-Parameters (`( )`) are also declared as a comma-separated list, following similar rules as captures:
-
-* Parameters are immutable by default; use the `mut` modifier keyword for mutability.
-* Short-hand notation allowed; explicit `let` can be omitted.
-* Parameters uniquely allow incomplete declarations (no initial value), because their values are provided upon invocation.
-
-Examples:
+The function has one explicit parameter declaration. It can be a simple name, an annotated declaration, or one of the four structured destructuring patterns. Destructuring follows the declared pattern's kind, nesting, and binding rules (§6.2), never an implicit unpacking chosen by the call syntax.
 
 ```warble
-let add = (a, b) { return a + b; };
-let increment = (mut x) { x++; return x; };
+let identity = (value) { return value; };
+let add = ((a, b)) { return a + b; };
+let increment = ((mut x)) { x++; return x; };
+let from_array = ([a, b]) { return a + b; };
+let from_object = ({ a, b }) { return a + b; };
+let from_enum = (<T>) { return T; };
 ```
 
-All parameters are inherently templates (traditional template concept, not to be confused with template literals). Their types are determined by the function invocation arguments. Before specialization, parameter symbols are assigned the type `undefined`, marking them incomplete.
-
-Symbols generated from parameters are flagged as `Parameter`.
+The parameter does not require a leading `let`. It may be incomplete before specialization, because the argument provides the information needed to establish the parameter's type. Parameter symbols are flagged as `Parameter`.
 
 ##### Context Reference
 
-Every function has an invisible **context reference** parameter that the function uses to access its captured state. Conceptually, every function signature begins with one of these invisible parameters:
+Every function has an invisible **context reference** that the function uses to access its captured state. This is part of the implementation's calling convention, not another explicit argument to the source-language binary call operator. It is either immutable or mutable.
 
-* `(ctx: borrow & any)` — immutable context
-* `(mut ctx: borrow & any)` — mutable context
-
-This parameter is always part of the function's logical calling convention, even when the function captures nothing. In the captureless case the compiler may optimize away its storage entirely, but semantically it still exists.
+The context always exists conceptually, even when the function captures nothing. In the captureless case the compiler may optimize away its storage entirely.
 
 All access to captures is performed through this context reference. The function body therefore cannot derive a mutable borrow from captured state unless the context itself is mutable.
 
-For block-bodied functions, the context mutability may be spelled explicitly by placing `mut` or `const` immediately before the body:
+Context mutability may be spelled explicitly before a full function's body:
 
 ```warble
-let fn1 = []() mut { /* mutable context */ };
-let fn2 = []() const { /* immutable context */ };
-let fn3 = []() { /* inferred by the compiler */ };
+let fn1 = [](()) mut { /* mutable context */ };
+let fn2 = [](()) const { /* immutable context */ };
+let fn3 = [](()) { /* inferred by the compiler */ };
 ```
 
 If no explicit qualifier is written, the compiler infers the context capability from the body:
@@ -1584,84 +1591,82 @@ This requirement is transitive. Because the compiler never derives a mutable bor
 
 ##### Function Body and Return Values
 
-The function body (`{ }`) is essentially a standard scope, allowing normal scope-level declarations, control-flow constructs, and expressions.
+The full function literal's body (`{ }`) is a scope containing normal scope-level declarations, control-flow constructs, and expressions.
 
 Functions do not explicitly declare return types; instead, the return type is inferred from their usage:
 
-* Multiple `return` statements are allowed, but they must all return exactly the same type.
-* The return type is represented by a singular symbol flagged as `Returned`.
-* If a function lacks a return statement or returns explicitly without a value (`return;`), its inferred return symbol is `undefined` (equivalent to `return undefined;`).
+* Multiple `return` statements are allowed, but in a non-union function they must all return the same type.
+* The return type is represented by a singular result symbol (flagged as `Returned`).
+* If a function lacks a return statement or returns explicitly without a value (`return;`), its inferred return is `undefined` (equivalent to `return undefined;`).
 
 Example:
 
 ```warble
-// Inferred return type: int
-let getValue = () {
+let getValue = (()) {
   if (condition) { return 10; }
   return 20;
 };
 
-// Inferred return: undefined
-let logSomething = (msg) {
+let logSomething = ((msg)) {
   print(msg);
-  return; // equivalent to `return undefined;`
+  return;
 };
 ```
 
-Function symbol structure in the compiler's internal representation (child slice):
-
-1. Return symbol (flagged as `Returned`)
-2. Context reference parameter (logical first parameter; may be storage-elided when irrelevant)
-3. Parameter symbols (flagged as `Parameter`, with `ParameterPack` for packs)
-4. Captures (flagged as `Captured`)
-5. Locals
+Conceptually, the function symbol's structure includes the return symbol (`Returned`), the hidden context reference, the explicit parameter and any destructured bindings (`Parameter`, with `ParameterPack` for rest declarations), captures (`Captured`), and locals. The hidden context does not change the arity of the call operator.
 
 ##### Shorthand (Arrow) Syntax
 
-Warble also supports a concise shorthand for single-expression functions, inspired by JavaScript's arrow functions:
+An arrow function consists of a single parameter declaration, optional function modifiers, the `=>` token, and one result expression. Unlike a full function literal, it has **no outer delimiters around its parameter declaration**. Any delimiters around the parameter are part of a destructuring pattern.
 
-* The syntax uses an arrow (`=>`) to denote the function.
-* Omits the curly-braced function body.
-* Immediately returns the single provided expression.
-
-Examples:
+An arrow function cannot specify an explicit capture list, including an empty one. It always uses automatic capturing.
 
 ```warble
-let double = (x) => x * 2;
-
-// Single parameter shorthand (no parentheses needed) is only allowed
-// when there is no capture list.
-let square = x => x * x;
-
-// With a capture list, the parameter list must be written.
-let factor = 3;
-let multiplier = [factor](x) => x * factor;
+let double = x => x * 2;                       // accepts a whole value
+let square = (x) => x * x;                     // accepts a one-element tuple
+let add = (a, b) => a + b;                     // accepts a two-element tuple
+let from_array = [a, b] => a + b;              // accepts an array
+let from_object = { a, b } => a + b;            // accepts an object
+let from_enum = <T> => T;                       // accepts an enum
+let no_args = () => 42;                         // accepts an empty tuple
+let ignore = _ => 42;                           // accepts any argument
 ```
 
-Unlike JavaScript, Warble explicitly disallows arrow functions with a curly-braced body. If a body is needed, a normal function literal must be used instead:
+Arrow parameters support annotations, including filters:
 
 ```warble
-// Invalid: curly-braced bodies are disallowed in arrow functions
-// let invalid = (x) => { return x + 1; };
-
-// Correct form for explicit bodies:
-let valid = (x) { return x + 1; };
+let fn = param: is something => param;
+let constructor = (x: i32, y: i32) => { x, y };
 ```
 
-This avoids ambiguity when distinguishing between implicit object literals and explicit function bodies.
+In the first example, `:` belongs to the parameter declaration, not to mutable property lookup. The tokenizer/parser must identify the arrow function header and interpret its declarations accordingly. A nested arrow expression used as an annotation can be explicitly grouped to avoid ambiguity. The precise disambiguation of ungrouped nested arrows in annotations is a grammar detail to be specified.
 
-##### Summary of Function Features:
+An arrow body's expression may be another function, an object literal, or a statement function (§7.2). The braces in `x => { x }` produce an object, not a statement scope. To put a scope in expression position, use `do`:
 
-* Defined using square brackets `[captures]`, parentheses `(parameters)`, and curly braces `{body}`.
-* Captures are optional; omitted captures imply implicit capturing.
-* Parameters are optional; either captures or parameters must be present.
-* Supports explicit capture modes (`&` by borrow, `@` by copy).
-* Every function has an invisible context reference used to access captures; block-bodied functions may explicitly declare that context as `mut` or `const`.
-* Parameters inherently templated, may initially have type `undefined`.
-* Return type inferred automatically, must be consistent across returns.
-* Concise arrow syntax available for single-expression functions.
+```warble
+let value = x => do {
+  return x + 1;
+};
+```
 
-> TODO: Cover parameter packs.
+Here the `do` expression provides the result of the arrow function. For a function whose main body is a statement scope, the corresponding full form is natural:
+
+```warble
+let value = (x) {
+  return x + 1;
+};
+```
+
+To explicitly control captures, use a full function literal.
+
+##### Summary of Function Features
+
+* The full form is `[captures](parameter) { body }`, with optional captures and optional context modifiers before the body.
+* The arrow form is `parameter => expression`, with optional context modifiers before the arrow, no parameter delimiters, and implicit captures.
+* Both forms declare exactly one explicit parameter, and both support explicit destructuring.
+* A call always supplies one whole argument; neither syntax implicitly destructures it.
+* The invisible context reference belongs to the implementation's calling convention.
+* Parameters are inherently specializable, and the return type is inferred.
 
 #### 4.1.12 Sequence
 
@@ -1677,7 +1682,7 @@ let unbounded = [i => i * 2;];
 
 A sequence has the form `[fn; N]`, where:
 
-* `fn` is a callable that accepts the current index as its argument and produces a value.
+* `fn` is a callable that accepts the current index as its whole argument (conceptually `index -> fn`) and produces a value.
 * `N` is a compile-time-known, nonnegative `Integer`, or `undefined` (kind `Undefined`). Omitting the expression following the semicolon is equivalent to specifying `undefined`.
 * The semicolon is mandatory, distinguishing a sequence literal from an array literal.
 * A length of zero describes an empty sequence. An undefined length describes an unbounded sequence, not an empty sequence. A runtime-dependent length or a negative integer length is invalid.
@@ -1783,7 +1788,7 @@ Warble does **not** implicitly convert plain values into borrow arguments at cal
 import {string} from "core" in compiler;
 import {borrow} from "traits" in compiler;
 
-let fn = (mut text: borrow & string) { text += "!"; };
+let fn = ((mut text: borrow & string)) { text += "!"; };
 
 let mut message: string = "Hello";
 fn(*message);   // legal
@@ -1793,7 +1798,7 @@ fn(message);    // error — no implicit value-to-borrow conversion
 The same rule applies to immutable-borrow parameters: the caller must pass an actual borrow value. However, borrow **capability** is covariant in the safe direction: a mutable borrow may be passed where an immutable borrow is expected, because giving the callee less capability is always safe.
 
 ```warble
-let view = (text: borrow & string) { print(text); };
+let view = ((text: borrow & string)) { print(text); };
 
 view(&message);  // legal
 view(*message);  // also legal — mutable borrow silently converts to immutable borrow
@@ -2394,7 +2399,7 @@ Warble offers powerful type-checking operators leveraging symbols' structural me
 * **`has`**: Verifies that a symbol structurally includes required properties or methods.
 
   ```warble
-  when (socket) has ({ send(){}, recv(){} }) { /* satisfies the interface */ }
+  when (socket) has ({ send(()){}, recv(()){} }) { /* satisfies the interface */ }
   ```
 
 * **`from`**: Checks provenance, confirming if a value originates from a particular constructor.
@@ -2528,7 +2533,7 @@ In this specification's type notation, a union arm prefixed with `!` denotes a f
 Example:
 
 ```warble
-let parse_int = (text) {
+let parse_int = ((text)) {
   if (can_parse_int(text)) {
     return pass parse_int(text);
   }
@@ -2648,7 +2653,7 @@ The expression `x?` evaluates `x` and produces a union value `u` (a pass/fail un
 
 Overload hook:
 
-* If the static type of `x` defines a member function `question()` that is callable with zero arguments, then `x?` is lowered as a call to `x.question()`.
+* If the static type of `x` defines a member function `question` that accepts an empty tuple, then `x?` is lowered as a call to `x.question()`.
 * The return type of `question()` must be a union type. Otherwise it is a compile-time error.
 
 Default behavior (when there is no `question()` member):
@@ -2831,16 +2836,16 @@ let Vec2(x: float, y: float) => {
   x,
   y,
 
-  public <add>(rhs) => Vec2(this.x + rhs.x, this.y + rhs.y),
-  public <sub>(rhs) => Vec2(this.x - rhs.x, this.y - rhs.y),
-  public <mul>(rhs) => Vec2(this.x * rhs.x, this.y * rhs.y), // component-wise
-  public <eq> (rhs) => this.x == rhs.x && this.y == rhs.y,
+  public <add> = rhs => Vec2(this.x + rhs.x, this.y + rhs.y),
+  public <sub> = rhs => Vec2(this.x - rhs.x, this.y - rhs.y),
+  public <mul> = rhs => Vec2(this.x * rhs.x, this.y * rhs.y), // component-wise
+  public <eq> = rhs => this.x == rhs.x && this.y == rhs.y,
 };
 
 const a = Vec2(1.0, 2.0);
 const b = Vec2(3.0, 4.0);
-const c = a + b; // calls a.<add>(b) → Vec2(4.0, 6.0)
-const same = a == b; // calls a.<eq>(b)
+const c = a + b; // calls b -> a.<add> → Vec2(4.0, 6.0)
+const same = a == b; // calls b -> a.<eq>
 ```
 
 The method receives the right-hand operand as its argument. The property key must be the exact trait symbol associated with the operator: `add` for `+`, `sub` for `-`, `mul` for `*`, and so on. A normal method named `add` is unrelated; only the enum-keyed trait form participates in operator lookup. The full correspondence is defined by the public interface of `"traits"` (§14.1).
@@ -2853,26 +2858,23 @@ The foundation of function calling in Warble is the **pipeline operator** `->`. 
 
 ```warble
 arg -> func;           // calls func with arg
-"Hello!" -> print;     // calls print with "Hello!"
+"Hello!" -> print;     // calls print with the String directly
 ```
 
-Like any binary operator, `->` produces a result—the return value of the called function.
-
-A pipeline call is resolved in two phases (detailed in §6.4):
-
-1. **Phase 1 (whole-value match):** The compiler searches for an overload that accepts the argument as a single value.
-2. **Phase 2 (automatic destructuring):** If phase 1 fails and the argument's kind supports destructuring, the compiler attempts to map the argument's elements onto the function's parameters.
-
-Because `->` works with any expression, not just literals, it is equally effective when the left-hand side is an identifier or a more complex expression—the compiler uses the static type to decide how to resolve the call:
+Like any binary operator, `->` produces a result—the result of invoking the callable. The left-hand side is one whole argument, regardless of its type. A function may destructure that argument as part of its parameter declaration (§6.2), but the call itself does not unpack it.
 
 ```warble
-const tuple = (1, true, 'c');
-tuple -> func;    // compiler knows it's a tuple and can destructure it
+let identity = x => x;
+let sum = (a, b) => a + b;
+
+let tup = (1, 2);
+tup -> identity; // passes the tuple as a single value
+tup -> sum;      // passes the same tuple; sum destructures it
 ```
 
 #### Callable Literal Shorthand
 
-Most literals in Warble are classified as **callable literals**. A callable literal can be placed directly adjacent to a callable value to form a function call, without writing the `->` operator explicitly. The arguments appear to the right of the function name:
+Most literals in Warble are classified as **callable literals**. A callable literal can be placed directly adjacent to a callable value to form a function call, without writing the `->` operator explicitly. The literal is the complete argument:
 
 ```warble
 print("Hello, World!");        // tuple literal
@@ -2892,41 +2894,29 @@ Numeric literals are also callable literals, but because digits can appear in id
 
 Writing `func42` would be parsed as the single identifier `func42`, so the reversed direction is required.
 
-**Keyword literals** (`true`, `false`, `null`, `undefined`, `maximum`, `minimum`, `readonly`) do **not** have a shorthand form. To call a function with a keyword literal, either wrap it in a destructurable container or use the pipeline operator:
+**Keyword literals** (`true`, `false`, `null`, `undefined`, `maximum`, `minimum`, `readonly`) do not have a shorthand form of their own. They can be passed directly using the pipeline operator, or as elements of a structured literal:
 
 ```warble
-func(null);         // tuple is destructured — passes null as parameter
-null -> func;       // pipeline — passes null directly
+null -> func;       // passes the null value itself
+func(null);         // passes a one-element tuple containing null
 ```
 
-#### Pipeline vs. Shorthand: The Phase 1 Distinction
+#### Equivalence of Pipeline and Shorthand
 
-The pipeline form and callable literal shorthand are *almost* identical, but there is one critical difference:
-
-* **Pipeline** (`arg -> func`): Always begins with phase 1—checking whether there is an overload that accepts the argument as a whole, single value. Only if that fails does the compiler proceed to phase 2 (destructuring).
-* **Shorthand** (`func(args)`): **Skips phase 1** for literal kinds that support destructuring (tuples, objects, arrays, enums). The literal is always destructured directly into parameters. In this sense, the literal itself takes the place of the call operator—it *is* the argument list, not a single value being passed.
+The explicit and implicit call forms pass the same argument to the same overload-resolution procedure. The literal delimiters are part of the argument, not delimiters of a separate list of arguments.
 
 ```warble
-func();             // always destructures the empty tuple — matches zero-parameter overload
-() -> func;         // first checks for an overload accepting an empty tuple; only then destructures
-
-func(1, 2);         // always destructures — matches a two-parameter overload
-(1, 2) -> func;     // first checks for an overload accepting a 2-tuple; only then destructures
+func();                 // exactly equivalent to () -> func
+func(1);                 // exactly equivalent to (1) -> func
+func(1, 2);              // exactly equivalent to (1, 2) -> func
+func[1, 2];              // exactly equivalent to [1, 2] -> func
+func{ x = 1, y = 2 };    // exactly equivalent to { x = 1, y = 2 } -> func
+func<T>;                 // exactly equivalent to <T> -> func
+func"Hello";             // exactly equivalent to "Hello" -> func
+42func;                  // exactly equivalent to 42 -> func
 ```
 
-This distinction does **not** apply to non-destructurable literals (characters, strings, numerics), because destructuring is never an option for them. For those kinds, the shorthand and pipeline forms are truly identical:
-
-```warble
-func"Hello";        // identical to "Hello" -> func
-42func;             // identical to 42 -> func
-```
-
-To pass a destructurable literal as a single value using the shorthand form, wrap it in another literal that will be destructured:
-
-```warble
-func(());           // outer tuple is destructured, passing the inner empty tuple as one parameter
-func((1, 2));       // outer tuple is destructured, passing the inner (1, 2) as one tuple parameter
-```
+For example, `func((1, 2))` supplies a one-element tuple whose element is another tuple. It does not implicitly unpack either tuple. The function may explicitly destructure one or both levels.
 
 ## 6 Functions & Calling Convention
 
@@ -2935,13 +2925,23 @@ func((1, 2));       // outer tuple is destructured, passing the inner (1, 2) as 
 All functions in Warble are first-class values declared using function literal syntax (see §4.1.11). There is no separate `fn` or `function` keyword. A function is simply a value assigned to a binding:
 
 ```warble
-let add = (a, b) { return a + b; };
+let add = ((a, b)) { return a + b; };
 let greet = (name) => "Hello, {name}!";
+
+let sum = add(1, 2);
+let greeting = greet("Warble");
 ```
 
-Functions are called using the pipeline operator `->` or callable literal shorthand (see §5.4).
+Both functions receive a tuple and explicitly destructure it. For a function that takes one whole value rather than a tuple, write a simple parameter declaration instead:
 
-Every call also passes the function's invisible context reference (§4.1.11). The capability of that implicit argument is determined by how the callee is accessed:
+```warble
+let greet_value = name => "Hello, {name}!";
+let greeting = "Warble" -> greet_value;
+```
+
+Functions are called using the pipeline operator `->` or callable literal shorthand (see §5.4). A call is a binary operation with a callable and exactly one argument. Passing an empty tuple is still passing an argument.
+
+Every call also supplies the callee's invisible context reference (§4.1.11). This implicit implementation detail allows access to the function's captures; it is not an additional user-visible parameter. The capability is determined by how the callee is accessed:
 
 * Calling a function directly by name passes context immutably.
 * Calling through an immutable borrow also passes context immutably.
@@ -2949,112 +2949,125 @@ Every call also passes the function's invisible context reference (§4.1.11). Th
 
 If a function requires mutable context, an immutable call is a compile-time error. The caller must explicitly acknowledge the side effect by calling through a mutable borrow.
 
-### 6.2 Parameters, Default Values, Packs
+### 6.2 Explicit Parameter Patterns and Rest
 
-Function parameters are declared in the parameter list and are immutable by default (use `mut` for mutable parameters). See §4.1.11 for full parameter syntax.
+A function has one declaration for its parameter. A plain declaration binds the entire incoming value. A destructuring declaration explicitly selects the form of that value and binds its elements or properties.
 
-#### Parameter Packs
-
-A parameter list may end with a **parameter pack**, written as `...` followed by an identifier. The pack collects any remaining arguments that were not matched by preceding parameters.
+#### Plain Parameters
 
 ```warble
-let first = (head, ...tail) { return head; };
+let identity = (value) { return value; };
+
+identity(1, 2);       // value is the entire tuple (1, 2)
+identity[1, 2];       // value is the entire array [1, 2]
+42identity;           // value is the Integer 42
 ```
 
-The type of the pack depends on the kind of the argument being destructured:
-
-* **Tuple argument** → the pack is a tuple containing the remaining elements.
-* **Array argument** → the pack is an array containing the remaining elements.
-* **Enum argument** → the pack is an enum containing the remaining elements.
-* **Object argument** → the pack is an object containing all properties that did not match a named parameter.
-
-Only one parameter pack is permitted per parameter list, and it must appear at the end.
-
-A parameter pack may be empty (collecting zero elements), so a function with a pack can accept shorter argument sequences than the total count might suggest—as long as every non-pack parameter receives a value.
+The declaration may include an annotation that constrains the argument or specifies how to initialize the parameter. An unused parameter can be named `_`. The declaration is mandatory; a function never has to guess whether its argument should be discarded or unpacked.
 
 #### Destructuring-Typed Parameters
 
-A parameter list may itself contain a **destructuring declaration** in place of a flat list of individual parameter names. When it does, the function's parameter list explicitly states what kind of argument it expects to destructure, restricting invocation to only that kind.
-
-Warble supports this for all four structured literal kinds: objects, tuples, arrays, and enums.
+The parameter declaration supports all four structured literal kinds:
 
 ```warble
-const byObject = ({ x, y }) {};     // requires object argument
-const byTuple  = ((a, b)) {};       // requires tuple argument
-const byArray  = ([a, b]) {};       // requires array argument
-const byEnum   = (<T>) {};          // requires enum argument
+const byObject = ({ x, y }) {};     // requires an object argument
+const byTuple  = ((a, b)) {};       // requires a tuple argument
+const byArray  = ([a, b]) {};       // requires an array argument
+const byEnum   = (<T>) {};          // requires an enum argument
+const byEmpty  = (()) {};           // requires an empty tuple
 ```
 
-Compare this with a flat parameter list, which places no restriction on the argument kind:
+The declared pattern, not the spelling of the call, determines the expected kind:
 
 ```warble
-const byAny = (a, b) {};   // accepts tuple, array, object, or any other destructurable kind
+byObject{ x = 1, y = 2 };          // valid
+byObject(1, 2);                     // error — a tuple is not an object
+
+byTuple(10, 20);                    // valid
+byArray[10, 20];                    // valid
+byEnum<MyType>;                     // valid
+byEmpty();                         // valid
 ```
 
-A destructuring-typed parameter list is simply a more specific overload signature. It participates in the same two-phase resolution as any other overload (see §6.4). The destructuring form in the parameter list is only used to match arguments of the stated kind; it will not match arguments of a different kind.
+The parameters can be annotated and patterns may be nested. Each binding is initialized from the corresponding element or property, applying any annotation or permitted declaration modifiers.
+
+Indexed parameter patterns map elements by position and require the stated number of elements, unless a rest pattern accepts the remainder. Object parameter patterns map properties by name, independent of ordering, and may ignore additional properties. Rest patterns may collect those properties. A mismatch in kind, required element count, required property, or declaration constraint makes the overload ineligible.
+
+The four destructuring kinds are deliberately distinguished, so the two overloads below can coexist:
 
 ```warble
-byObject{ x = 1, y = 2 };          // valid — object matches
-byObject(1, 2);                     // error — tuple does not match an object parameter list
+let func = ((value)) { /* tuple overload */ };
+let func = ([value]) { /* array overload */ };
 
-byTuple(10, 20);                    // valid — tuple matches
-byArray[10, 20];                    // valid — array matches
-byEnum<MyType>;                     // valid — enum matches
+func(1);         // tuple overload
+func[1];         // array overload
 ```
 
-This feature is only available for the four structured literal kinds. Strings, characters, and primitive types do not have a destructuring form that would make this meaningful, so they cannot appear as destructuring-typed parameter lists.
+#### Rest Declarations
+
+A destructuring pattern may contain a **rest declaration**, written with `...`, which collects the remaining elements or properties of that structured argument into a new value of the same kind. It is part of the destructuring pattern, not a variadic list of independent function arguments.
+
+```warble
+let first = ((head, ...tail)) { return head; };
+let array_first = ([head, ...tail]) { return head; };
+let extract = ({ id, ...rest }) { return rest; };
+
+first(1, 2, 3);                    // tail is (2, 3)
+array_first[1, 2, 3];              // tail is [2, 3]
+extract{ id = 1, x = 10, y = 20 }; // rest is { x = 10, y = 20 }
+```
+
+A tuple rest is a tuple; an array rest is an array; an enum rest is an enum; an object rest is an object. A single rest may appear at the end of each applicable destructuring pattern. It can collect zero elements, provided all other required declarations can be satisfied. The rest's contents and shape participate in specialization, just as the other bindings in the pattern do.
+
+Arrow function literals follow precisely the same rules, without the outer parameter delimiters:
+
+```warble
+let first = (head, ...tail) => head;
+let array_first = [head, ...tail] => head;
+let extract = { id, ...rest } => rest;
+```
 
 ### 6.3 Implicit vs. Explicit Calls
 
-Warble provides two ways to call a function:
+Warble provides two equivalent ways to invoke a callable with one argument:
 
-* **Explicit (pipeline):** `arg -> func` — uses the pipeline operator.
-* **Implicit (shorthand):** `func(arg1, arg2)` — a callable literal adjacent to a callable value.
+* **Explicit (pipeline):** `arg -> func`.
+* **Implicit (shorthand):** a callable literal adjacent to a callable, for example `func(arg1, arg2)`.
 
-The key semantic difference: the shorthand form **always destructures** callable literals that support destructuring (tuples, objects, arrays, enums), skipping the whole-value match phase entirely. The pipeline form first attempts to pass the argument as a whole value before falling back to destructuring.
+In the latter example, the argument is one tuple containing two elements. Both forms perform the same overload resolution. There is no separate automatic destructuring phase and no preference based on whether the argument is supplied explicitly or via literal shorthand.
 
-For non-destructurable kinds (characters, strings, numerics), both forms are identical in behavior. See §5.4 for syntax details and §6.4 for the full resolution algorithm.
-
-For function values, the access path to the callee also determines the capability of the invisible context reference. `fn()` and `(&fn)()` call with immutable context, while `:fn()` and `(*fn)()` call with mutable context. This affects only the hidden context argument; explicit parameters still follow the ordinary argument-matching rules below.
+For function values, the access path to the callee also determines the capability of the invisible context reference. `fn()` and `(&fn)()` call with immutable context, while `:fn()` and `(*fn)()` call with mutable context. All four calls supply an empty tuple as the explicit argument.
 
 ### 6.4 Overload Resolution
 
-When a function is called via the pipeline operator `arg -> func`, the compiler resolves the call in two phases:
+The compiler resolves a call using its one argument and the available definitions of the callable. It searches from the most recent definition backwards according to Warble's ordinary shadowing and overload rules (§3.1, §4.1.9). It selects a compatible definition whose parameter declaration can be initialized from the argument.
 
-#### Phase 1: Whole-Value Match
-
-The compiler searches for an overload of `func` that accepts exactly one parameter whose type is compatible with the type of `arg` as a whole.
+A simple parameter declaration considers the argument as a whole. A destructuring declaration considers the argument against the specified structured pattern and its constituent declarations. Neither has special priority over the other: they are alternative overload signatures subject to the ordinary lookup order.
 
 ```warble
-let process = (values) { /* handles the argument as one value */ };
-let process = (a, b, c) { /* handles three separate integers */ };
+let process = (value) { /* general fallback for any value */ };
+let process = ((a, b)) { /* handles a two-element tuple */ };
+let process = ([a, b]) { /* handles a two-element array */ };
 
-[1, 2, 3] -> process; // Phase 1 matches the first overload (the array as a whole)
+process(1, 2);       // newest compatible tuple definition
+process[1, 2];       // array definition
+42process;           // general fallback
 ```
 
-If a matching overload is found, the call is resolved and phase 2 is skipped.
+The same matching process applies to `arg -> process` with the equivalent argument.
 
 #### Borrow-Constrained Parameter Matching
 
-Parameters that require a borrow are expressed through the `borrow` trait rather than by writing `&T` or `*T` as an annotation. The parameter remains an ordinary declaration:
+Parameters that require a borrow are expressed through the borrow constraint system. As with other constraints, the argument must satisfy the declaration at the point where it is matched, whether it is the whole argument or an element explicitly destructured from it.
 
-* `text: borrow & string` requires a borrow whose borrowed value implements `string`.
-* `mut text: borrow & string` requires the same, but additionally requires the incoming borrow capability to be mutable.
-
-Such parameters never cause the compiler to manufacture a borrow automatically. The argument must already be a borrow value:
-
-* A `mut` borrow-constrained parameter requires a mutable borrow argument.
-* A non-`mut` borrow-constrained parameter accepts either an immutable borrow argument or a mutable borrow argument.
-* A plain value that merely implements `string` does not match, because it does not implement `borrow`.
-
-This rule applies in both phases of overload resolution. In phase 1 it applies to the whole argument value; in phase 2 it applies to each destructured element/property that is matched against a parameter.
+In the absence of an explicit parameter operation that forms a borrow, a borrow constraint does not manufacture one implicitly. A mutable-borrow constraint requires mutable borrow capability; an immutable-borrow constraint can accept an immutable or a mutable borrow.
 
 ```warble
 import {string} from "string" in compiler;
 import {borrow} from "traits" in compiler;
 
-let mutate = (mut text: borrow & string) { text += "!"; };
-let print_it = (text: borrow & string) { print(text); };
+let mutate = ((mut text: borrow & string)) { text += "!"; };
+let print_it = ((text: borrow & string)) { print(text); };
 
 mutate(*message);   // legal
 print_it(&message); // legal
@@ -3064,87 +3077,20 @@ mutate(message);    // error
 print_it(message);  // error
 ```
 
-#### Phase 2: Automatic Destructuring
-
-If no whole-value overload matches, the compiler attempts to destructure the argument into the function's parameters. This phase is skipped entirely if the argument is a **non-destructurable** type (booleans, integers, floats, characters, strings, marker symbols). These types are treated as indivisible units.
-
-The destructuring strategy depends on the argument's kind:
-
-##### Indexed Destructuring (Arrays, Tuples, Enums)
-
-For indexed containers, elements are mapped to parameters **by position**:
-
-* The first element maps to the first parameter, the second to the second, and so on.
-* If any element's type is incompatible with the corresponding parameter's type, that overload is rejected.
-* The number of elements must exactly equal the number of parameters—unless the parameter list ends with a parameter pack (`...identifier`), which collects any remaining elements into a new container of the same kind.
+These functions deliberately destructure a one-element tuple so the calls above use tuple shorthand. A function accepting the borrow directly can instead declare a plain parameter and be invoked via the pipeline:
 
 ```warble
-let plot = (x, y) { /* ... */ };
-
-(10, 20) -> plot;          // Phase 1 fails; Phase 2 destructures: x=10, y=20
-[10, 20] -> plot;          // same two-phase process, indexed destructuring of the array
-
-let first = (head, ...rest) { return head; };
-
-(1, 2, 3, 4) -> first;    // head=1, rest=(2, 3, 4) — rest is a tuple
-[1, 2, 3, 4] -> first;    // head=1, rest=[2, 3, 4] — rest is an array
+let print_ref = (text: borrow & string) { print(text); };
+&message -> print_ref;
 ```
-
-##### Named Destructuring (Objects)
-
-For objects, properties are mapped to parameters **by name**:
-
-* Each parameter name must exactly match a property name in the argument object.
-* Every non-pack parameter must find a matching property. However, extra properties in the argument object that have no corresponding parameter are allowed—they are simply ignored (or collected by a pack).
-* If a parameter pack is present, it collects all properties that did not match any named parameter, forming a new object.
-* Because matching is by name, the order of properties in the argument and parameters in the function is irrelevant (though the pack must still be last in the parameter list).
-
-```warble
-let greet = (name, age) { print("{name} is {age}"); };
-
-{ age = 30, name = "Alice" } -> greet;              // name="Alice", age=30 (order irrelevant)
-{ name = "Bob", age = 25, role = "dev" } -> greet;  // name="Bob", age=25 (extra "role" ignored)
-
-let extract = (id, ...rest) { return rest; };
-
-{ id = 1, x = 10, y = 20 } -> extract;             // id=1, rest={ x = 10, y = 20 }
-```
-
-#### Shorthand Form and Phase Skipping
-
-When using callable literal shorthand (§5.4), phase 1 is **skipped** for argument literals whose kinds support destructuring. The compiler proceeds directly to phase 2:
-
-```warble
-greet("Alice", 30);                        // always destructures — never checks for a tuple overload
-greet{ age = 30, name = "Alice" };         // always destructures — never checks for an object overload
-
-// Pipeline form runs both phases:
-("Alice", 30) -> greet;                    // checks for tuple overload first, then destructures
-{ age = 30, name = "Alice" } -> greet;     // checks for object overload first, then destructures
-```
-
-#### Destructuring-Typed Parameter Matching
-
-When a function overload uses a destructuring-typed parameter list (§6.2), the overload is only eligible when the argument is of the required kind. An argument of a different kind cannot match that overload in any phase:
-
-```warble
-let func = ({ x, y }) { /* object only */ };
-let func = ((a, b))   { /* tuple only  */ };
-
-{ x = 1, y = 2 } -> func;   // matches the object overload
-(1, 2) -> func;             // matches the tuple overload
-[1, 2] -> func;             // no match — no array overload exists
-```
-
-Destructuring-typed overloads (§6.2) are only eligible in phase 2. Phase 1 does not consider them, so an argument of the matching kind simply falls through to phase 2, where it is destructured normally.
 
 ### 6.5 Compile-Time Specialization
 
-Functions in Warble are inherently specializable. Ordinary unannotated parameters create a new specialization for each distinct set of argument types encountered at call sites (see §4.1.11). Enum destructuring in parameter lists enables template-like patterns for passing type symbols explicitly:
+Functions in Warble are inherently specializable. An unannotated parameter can specialize for each distinct argument type encountered at call sites (see §4.1.11). For a destructuring parameter, the kinds, identities, and shapes involved in the pattern participate in establishing the specialization. Enum destructuring enables template-like patterns for passing type symbols explicitly:
 
 ```warble
-let make = (<T>) => { element_type = T, data = [] };
-let instance = make<i32>;   // specializes with T = i32
+let make = <T> => { element_type = T, data = [] };
+let instance = make<i32>;   // specializes using the enum's element T
 ```
 
 ## 7 Statements & Control Flow
@@ -3218,7 +3164,7 @@ let value = if (condition) {
 The compiler interprets this as:
 
 ```warble
-let value = [condition]() {
+let value = [condition](()) {
   if (condition) {
     return 42;
   } else {
@@ -3257,7 +3203,7 @@ let found = for v in (values) {
 Here, the compiler effectively interprets this as:
 
 ```warble
-let found = [values, target]() {
+let found = [values, target](()) {
   for v in (values) {
     if (v == target) {
       return true;
@@ -3601,7 +3547,7 @@ In Warble, neither `break` nor `continue` allows expressions (unlike some langua
 The `return` keyword immediately terminates execution of the current function context and returns control to the caller. Optionally, a `return` may provide an expression whose value is returned to the caller:
 
 ```warble
-let add(a, b) {
+let add((a, b)) {
   return a + b; // Returns the sum of `a` and `b`
 };
 ```
@@ -3613,7 +3559,7 @@ let add(a, b) {
 Warble does not directly support multiple return values using the `return` keyword. However, you can easily emulate multiple return values using structured literals, like tuples or objects, without performance overhead:
 
 ```warble
-let getCoordinates() {
+let getCoordinates(()) {
   return (x, y, z); // Returns a tuple
 };
 
@@ -3628,7 +3574,7 @@ For non-union functions, Warble requires all explicit `return` statements within
 
 ```warble
 // Error: Inconsistent return types
-let example(a) {
+let example((a)) {
   if (a) return "string";
   return 42; // Compiler error due to type mismatch
 };
@@ -3641,7 +3587,7 @@ Union functions may use `return` to produce a union value by categorizing each r
 Examples:
 
 ```warble
-let getValue(condition) {
+let getValue((condition)) {
   if (condition == "number") {
     return pass 42;
   } else if (condition == "string") {
@@ -3729,13 +3675,13 @@ let obj = {
   a = 1,
 
   // Implicitly captures `this`.
-  get_a = () { return this.a; },
+  get_a = (()) { return this.a; },
 
   // Explicitly captures `this`.
-  get_a2 = [this] { return this.a; },
+  get_a2 = [this](()) { return this.a; },
 
   // Does not capture anything; `this` is an error.
-  get_a3 = [] { return this.a; },
+  get_a3 = [](()) { return this.a; },
 };
 ```
 
@@ -3749,7 +3695,7 @@ A constructor is any function that returns a value of a particular shape. Nothin
 
 ```warble
 // A simple constructor for a 2D point
-let Point = ({ x, y }) => { x, y };
+let Point = { x, y } => { x, y };
 
 const p: Point = { x = 1, y = 2 };   // calls: { x = 1, y = 2 } -> Point
 const q = Point{ x = 3, y = 4 };     // same call via shorthand
@@ -3760,13 +3706,13 @@ Because a constructor is just a function, it participates in normal overload res
 
 ```warble
 let Color = (r, g, b) => { r, g, b };                    // from components
-let Color = (hex: u32) => { /* decompose hex */ };        // from a packed integer
-let Color = (name: string) => { /* lookup */ };  // from a name
+let Color = hex: u32 => { /* decompose hex */ };        // from a packed integer
+let Color = name: string => { /* lookup */ };  // from a name
 ```
 
 The three overloads are simply shadow declarations of the same name (§3.1 Shadowing and §4.1.9 backward lookup). Calling `Color` resolves to the appropriate overload based on the argument.
 
-Constructors work identically everywhere a callable is valid: as standalone calls, as the target of a pipeline, or as a constructor annotation (§3.1.5). In each case the same two-phase overload resolution applies.
+Constructors work identically everywhere a callable is valid: as standalone calls, as the target of a pipeline, or as a constructor annotation (§3.1.5). In each case the same single-argument overload resolution applies.
 
 ## 9 Lifetime & Memory Model
 
@@ -4274,7 +4220,7 @@ import public {sin, cos, tan, sqrt, floor, ceil} from "math" in compiler;
 // geometry.wbl — uses publicly exposed imports locally and exposes results
 import public {sin, cos, pi} from "math" in compiler;
 
-public to_cartesian = (r: float, theta: float) {
+public to_cartesian = ((r: float, theta: float)) {
   return {
     x = r * cos(theta),
     y = r * sin(theta),
@@ -4295,7 +4241,7 @@ Circular module dependencies are an intended feature for cyclic dataflow and fee
 Top-level declarations in a module default to `private` visibility. To make a binding visible outside the current module, use `protected` or `public` on the declaration itself:
 
 ```warble
-public fn = (){};
+public fn = (()){};
 protected mut packageCounter = 42;
 ```
 
@@ -4407,14 +4353,14 @@ Because `expect` may synthesize a `return fail`, it is only legal inside a funct
 Example:
 
 ```warble
-let parse_int = (text) {
+let parse_int = ((text)) {
   if (can_parse_int(text)) {
     return pass parse_int(text);
   }
   return fail "not an int";
 };
 
-let add_one = (text) {
+let add_one = ((text)) {
   let v = expect parse_int(text);
   return pass (v + 1);
 };
@@ -4932,8 +4878,8 @@ let Complex(re: f64, im: f64) => {
   re,
   im,
 
-  public <add>(rhs) => Complex(this.re + rhs.re, this.im + rhs.im),
-  public <mul>(rhs) => Complex(this.re * rhs.re - this.im * rhs.im, this.re * rhs.im + this.im * rhs.re),
+  public <add> = rhs => Complex(this.re + rhs.re, this.im + rhs.im),
+  public <mul> = rhs => Complex(this.re * rhs.re - this.im * rhs.im, this.re * rhs.im + this.im * rhs.re),
 };
 
 let a = Complex(1.0, 2.0);
